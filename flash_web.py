@@ -496,14 +496,15 @@ def handle(cfg, message):
             return
         text = heard
     if not text and not photo:
-        send(cfg, chat_id, "مبعتليش كلام ولا صورة، أنا بقرا الكلام المكتوب والصور بس.")
+        send(cfg, chat_id, "مبعتليش كلام ولا صورة. ابعتلي كلام، أو صورة، أو ريكورد وأنا أرد عليك.")
         return
     if text.startswith("/start"):
         send(cfg, chat_id, "أهلاً 👋 أنا FLASH. اكتب اللي انت عايزه، أو ابعتلي صورة.")
         return
-    if text.startswith("/reset") or text.startswith("/forget"):
+    reset_words = ("امسح الذاكرة", "امسح الذاكره", "انسى كل حاجة", "انسى كل حاجه", "ابدأ من الأول", "ابدا من الاول", "/reset", "/forget")
+    if any(w in text for w in reset_words):
         db_reset(chat_id)
-        send(cfg, chat_id, "مسحت الذاكره، نبدأ من الأول.")
+        send(cfg, chat_id, "مسحت الذاكرة، نبدأ من الأول.")
         return
     if text.startswith("/id") or text.startswith("/whoami"):
         send(cfg, chat_id, "رقم الشات: %s" % chat_id)
