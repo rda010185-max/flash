@@ -409,6 +409,56 @@ def ask(cfg, messages):
     return "معلش، الموديل مش راضي يرد دلوقتي."
 
 
+MAX_DOC_CHARS = 20000
+
+
+def extract_document(data, filename, mime):
+    """بنحول الملف لنص. بيرجع (نوع, محتوى) — النوع text أو image أو None."""
+    name = (filename or "").lower()
+    mime = (mime or "").lower()
+    try:
+        if mime.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+            return "image", base64.b64encode(data).decode()
+        if mime == "application/pdf" or name.endswith(".pdf"):
+            from pypdf import PdfReader
+            import io
+            reader = PdfReader(io.BytesIO(data))
+            pages = []
+            for page in reader.pages:
+                pages.append(page.extract_text() or "")
+            return "text", "\n".join(pages)[:MAX_DOC_CHARS]
+        if name.endswith(".docx") or "wordprocessingml" in mime:
+            from docx import Document
+            import io
+            doc = Document(io.BytesIO(data))
+            parts = [p.text for p in doc.paragraphs if p.text.strip()]
+            return "text", "\n".join(parts)[:MAX_DOC_CHARS]
+        if name.endswith((".xlsx", ".xlsm")) or "spreadsheetml" in mime:
+            from openpyxl import load_workbook
+            import io
+            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            rows = []
+            for ws in wb.worksheets:
+                rows.append("[%s]" % ws.title)
+                for i, row in enumerate(ws.iter_rows(values_only=True)):
+                    if i > 200:
+                        break
+                    cells = [str(c) for c in row if c is not None]
+                    if cells:
+                        rows.append(" | ".join(cells))
+            return "text", "\n".join(rows)[:MAX_DOC_CHARS]
+        if mime.startswith("text/") or name.endswith((".txt", ".md", ".csv", ".json", ".py", ".js", ".html", ".xml", ".log", ".sql", ".ini", ".yml", ".yaml")):
+            for enc in ("utf-8", "utf-16", "cp1256", "latin-1"):
+                try:
+                    return "text", data.decode(enc)[:MAX_DOC_CHARS]
+                except Exception:
+                    continue
+            return "text", data.decode("utf-8", "replace")[:MAX_DOC_CHARS]
+    except Exception as e:
+        print("[doc] فشل: %s" % e)
+    return None, None
+
+
 def tg_photo_b64(cfg, file_id):
     """بننزل الصوره من تليجرام ونحولها base64."""
     r = tg(cfg, "getFile", {"file_id": file_id})
@@ -480,6 +530,35 @@ def handle(cfg, message):
     photo = message.get("photo") or None
     voice_msg = message.get("voice") or message.get("audio") or message.get("video_note") or None
     caption = (message.get("caption") or "").strip()
+    doc = message.get("document") or None
+    if doc and not text:
+        tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+        size = int(doc.get("file_size") or 0)
+        if size > 20 * 1024 * 1024:
+            send(cfg, chat_id, "الملف كبير أوي، تليجرام نفسه مش بيسمحلي أنزّل أكتر من 20 ميجا.")
+            return
+        try:
+            got = tg_file_bytes(cfg, doc["file_id"])
+        except Exception as e:
+            print("[doc] %s" % e)
+            got = None
+        if not got:
+            send(cfg, chat_id, "مش عارف أنزّل الملف ده، جرب تبعته تاني.")
+            return
+        data, _ = got
+        kind, payload = extract_document(data, doc.get("file_name"), doc.get("mime_type"))
+        if kind == "image":
+            photo = [{"file_id": doc["file_id"]}]
+        elif kind == "text" and payload and payload.strip():
+            head = caption + "\n\n" if caption else ""
+            text = (head + "محتوى الملف " + (doc.get("file_name") or "") + ":\n" + payload).strip()
+        elif kind == "text":
+            send(cfg, chat_id, "الملف ده مفيهوش نص أقدر أقراه.")
+            return
+        else:
+            send(cfg, chat_id, "النوع ده من الملفات مش بقدر أقراه لسه. ابعتلي PDF أو صورة أو ملف نصي.")
+            return
+
     if voice_msg and not text:
         tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
         try:
