@@ -29,6 +29,7 @@ DEFAULTS = {
     "VOICE": "ar-EG-SalmaNeural",
     "TTS_VOICE": "Sulafat",
     "EL_VOICE": "EXAVITQu4vr4xnSDxMaL",
+    "VISION_MODELS": "openrouter/free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free",
     "EL_MODEL": "eleven_multilingual_v2",
     "TTS_MODEL": "gemini-3.8-flash-tts",
     "VOICE_MODE": "text",
@@ -61,7 +62,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -401,16 +402,45 @@ def ask(cfg, messages):
     return "معلش، الموديل مش راضي يرد دلوقتي."
 
 
+def tg_photo_b64(cfg, file_id):
+    """بننزل الصوره من تليجرام ونحولها base64."""
+    r = tg(cfg, "getFile", {"file_id": file_id})
+    if not r or not r.get("ok"):
+        return None
+    path = r["result"]["file_path"]
+    url = "https://api.telegram.org/file/bot%s/%s" % (cfg["BOT_TOKEN"], path)
+    with urllib.request.urlopen(url, timeout=90) as resp:
+        return base64.b64encode(resp.read()).decode()
+
+
+def ask_vision(cfg, messages):
+    """سؤال موديل بيشوف الصور."""
+    models = [m.strip() for m in (cfg.get("VISION_MODELS") or "").split(",") if m.strip()]
+    for model in models:
+        try:
+            data = http_json(cfg["API_BASE"].rstrip("/") + "/chat/completions",
+                             {"model": model, "messages": messages, "temperature": 0.7},
+                             {"Authorization": "Bearer %s" % cfg["API_KEY"]})
+            return data["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as e:
+            print("[vision] %s -> %s" % (model, e.code))
+        except Exception as e:
+            print("[vision] %s -> %s" % (model, e))
+    return "معلش، مش عارف أشوف الصورة دلوقتي. جرب تاني بعد شوية."
+
+
 # ---------- المعالجه ----------
 
 def handle(cfg, message):
     chat_id = message["chat"]["id"]
     text = (message.get("text") or "").strip()
-    if not text:
-        send(cfg, chat_id, "مبعتليش نص، أنا بقرا الكلام المكتوب بس.")
+    photo = message.get("photo") or None
+    caption = (message.get("caption") or "").strip()
+    if not text and not photo:
+        send(cfg, chat_id, "مبعتليش كلام ولا صورة، أنا بقرا الكلام المكتوب والصور بس.")
         return
     if text.startswith("/start"):
-        send(cfg, chat_id, "أهلاً 👋 أنا FLASH. اكتب اللي انت عايزه.")
+        send(cfg, chat_id, "أهلاً 👋 أنا FLASH. اكتب اللي انت عايزه، أو ابعتلي صورة.")
         return
     if text.startswith("/reset") or text.startswith("/forget"):
         db_reset(chat_id)
@@ -421,10 +451,32 @@ def handle(cfg, message):
         return
 
     tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
-    db_add(chat_id, "user", text)
     sys_prompt = cfg["SYSTEM_PROMPT"] + "\n\n" + VOICE_HINT + "\n" + LANG_HINT
-    messages = [{"role": "system", "content": sys_prompt}] + db_history(chat_id)
-    reply = ask(cfg, messages)
+
+    if photo:
+        try:
+            b64 = tg_photo_b64(cfg, photo[-1]["file_id"])
+        except Exception as e:
+            print("[photo] %s" % e)
+            b64 = None
+        if not b64:
+            send(cfg, chat_id, "مش عارف أفتح الصورة دي، جرب تبعتها تاني.")
+            return
+        history = db_history(chat_id)
+        db_add(chat_id, "user", ("[صورة] " + caption).strip())
+        content = [
+            {"type": "text", "text": caption or "إيه اللي في الصورة؟ وصفها باختصار."},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}},
+        ]
+        messages = [{"role": "system", "content": sys_prompt}] + history + [{"role": "user", "content": content}]
+        reply = ask_vision(cfg, messages)
+        user_text = caption
+    else:
+        db_add(chat_id, "user", text)
+        messages = [{"role": "system", "content": sys_prompt}] + db_history(chat_id)
+        reply = ask(cfg, messages)
+        user_text = text
+
     voice_marked = "[VOICE]" in reply
     if voice_marked:
         reply = reply.replace("[VOICE]", "").strip()
@@ -435,7 +487,7 @@ def handle(cfg, message):
     elif mode == "both":
         send(cfg, chat_id, reply)
         send_voice(cfg, chat_id, reply)
-    elif voice_marked or wants_voice(text):
+    elif voice_marked or wants_voice(user_text):
         send_voice(cfg, chat_id, reply)
     else:
         send(cfg, chat_id, reply)
