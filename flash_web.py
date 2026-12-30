@@ -2,6 +2,7 @@
 # الذاكره بقت في Postgres (Neon) لو فيه DATABASE_URL، ولو مش موجود بترجع SQLite محلي.
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -26,6 +27,8 @@ DEFAULTS = {
     "FALLBACK_MODELS": "z-ai/glm-5.3:free,google/gemma-4-26b-a4b-it:free",
     "WEBHOOK_PATH": "flash-hook",
     "VOICE": "ar-EG-SalmaNeural",
+    "TTS_VOICE": "Sulafat",
+    "TTS_MODEL": "gemini-3.8-flash-tts",
     "VOICE_MODE": "text",
     "SYSTEM_PROMPT": (
         "انت FLASH، مساعد شخصي بيشتغل على تليجرام. "
@@ -56,7 +59,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -234,6 +237,19 @@ def tg_upload(cfg, method, chat_id, filename, mime, data, timeout=120):
     return None
 
 
+VOICE_HINT = (
+    "انت شغال على تليجرام وبتقدر تبعت رسالة صوتية عادي، "
+    "فلو المستخدم طلب صوت قول اه وابعت، ومتقولش إنك نموذج نصي أو إنك مش قادر تبعت صوت. "
+    "لو طلب منك صوت أو ريكورد أو تسجيل أو إنه يسمعك، ابدأ ردك بالعلامة [VOICE] وبعدها الكلام اللي هيتقال. "
+    "ولو مش طالب صوت، متكتبش العلامة خالص. "
+    "اتكلم بالعامية المصرية زي كلام الناس العادي، جمل قصيرة، من غير فصحى ولا كلام رسمي."
+)
+
+LANG_HINT = (
+    "اتكلم بنفس اللغة اللي المستخدم بيكتب بيها: لو كتب عربي رد عربي بالعامية المصرية، "
+    "ولو كتب إنجليزي أو أي لغة تانية رد بنفس لغته."
+)
+
 VOICE_TRIGGERS = ("فويس", "ريكورد", "ريكرد", "تسجيل صوتي", "بصوت", "صوتك", "صوت")
 
 
@@ -253,6 +269,48 @@ def clean_for_speech(text):
     return " ".join(t.split())
 
 
+def gemini_tts(cfg, text):
+    """صوت Gemini (جوده اعلى). بيرجع mp3 أو None لو مش متاح."""
+    key = (cfg.get("GEMINI_API_KEY") or "").strip()
+    if not key:
+        return None
+    model = cfg.get("TTS_MODEL") or "gemini-3.8-flash-tts"
+    url = ("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s"
+           % (model, key))
+    prompt = ("اقرا الكلام اللي بعد النقطتين بصوت دافئ وودود بالعامية المصرية، "
+              "كأنك بتتكلم مع صاحبك، من غير رسمية:\n\n" + text)
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {"voiceName": cfg.get("TTS_VOICE") or "Sulafat"}
+                }
+            },
+        },
+    }
+    data = http_json(url, payload, timeout=120)
+    parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+    for part in parts:
+        inline = part.get("inlineData") or part.get("inline_data")
+        if inline and inline.get("data"):
+            pcm = base64.b64decode(inline["data"])
+            return pcm_to_mp3(pcm)
+    return None
+
+
+def pcm_to_mp3(pcm, rate=24000):
+    """تحويل الصوت الخام من Gemini لـ mp3 من غير ffmpeg."""
+    import lameenc
+    enc = lameenc.Encoder()
+    enc.set_bit_rate(48)
+    enc.set_in_sample_rate(rate)
+    enc.set_channels(1)
+    enc.set_quality(2)
+    return bytes(enc.encode(pcm) + enc.flush())
+
+
 def tts_mp3(text, voice):
     """نحوّل النص لصوت mp3 بـ edge-tts (مجاني من غير مفتاح)."""
     import edge_tts
@@ -267,6 +325,13 @@ def tts_mp3(text, voice):
     return asyncio.run(_run())
 
 
+def pick_voice(cfg, text):
+    """نختار صوت حسب لغة الكلام."""
+    if re.search(r"[\u0600-\u06FF]", text or ""):
+        return cfg.get("VOICE") or "ar-SA-HamedNeural"
+    return cfg.get("VOICE_EN") or "en-US-GuyNeural"
+
+
 def send_voice(cfg, chat_id, text):
     """نرد بصوت، ولو حصلت مشكلة نرجع للنص."""
     clean = clean_for_speech(text)
@@ -274,12 +339,16 @@ def send_voice(cfg, chat_id, text):
         return
     if len(clean) > 1200:
         clean = clean[:1200].rsplit(" ", 1)[0] + " ..."
+    audio = None
     try:
-        audio = tts_mp3(clean, cfg.get("VOICE") or "ar-EG-SalmaNeural")
+        audio = gemini_tts(cfg, clean)
     except Exception as e:
-        print("[tts] فشل: %s" % e)
-        send(cfg, chat_id, text)
-        return
+        print("[tts-gemini] فشل: %s" % e)
+    if not audio:
+        try:
+            audio = tts_mp3(clean, pick_voice(cfg, clean))
+        except Exception as e:
+            print("[tts] فشل: %s" % e)
     if not audio:
         send(cfg, chat_id, text)
         return
@@ -329,8 +398,12 @@ def handle(cfg, message):
 
     tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
     db_add(chat_id, "user", text)
-    messages = [{"role": "system", "content": cfg["SYSTEM_PROMPT"]}] + db_history(chat_id)
+    sys_prompt = cfg["SYSTEM_PROMPT"] + "\n\n" + VOICE_HINT + "\n" + LANG_HINT
+    messages = [{"role": "system", "content": sys_prompt}] + db_history(chat_id)
     reply = ask(cfg, messages)
+    voice_marked = "[VOICE]" in reply
+    if voice_marked:
+        reply = reply.replace("[VOICE]", "").strip()
     db_add(chat_id, "assistant", reply)
     mode = (cfg.get("VOICE_MODE") or "text").lower()
     if mode == "voice":
@@ -338,7 +411,7 @@ def handle(cfg, message):
     elif mode == "both":
         send(cfg, chat_id, reply)
         send_voice(cfg, chat_id, reply)
-    elif wants_voice(text):
+    elif voice_marked or wants_voice(text):
         send_voice(cfg, chat_id, reply)
     else:
         send(cfg, chat_id, reply)
