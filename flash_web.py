@@ -1,5 +1,5 @@
-# FLASH - نسخة الويب هوك (للاستضافه المجانيه)
-# نفس flash.py بس بدل ما يسأل تليجرام، تليجرام هو اللي يبعتله.
+# FLASH - نسخه الويب هوك (للاستضافه المجانيه)
+# الذاكره بقت في Postgres (Neon) لو فيه DATABASE_URL، ولو مش موجود بترجع SQLite محلي.
 
 import json
 import os
@@ -10,10 +10,11 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
 BASE = Path(__file__).resolve().parent
 DB_FILE = BASE / "flash.db"
-HISTORY_LIMIT = 20
+HISTORY_LIMIT = 30
 TG_LIMIT = 4000
 
 DEFAULTS = {
@@ -50,7 +51,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -70,7 +71,43 @@ def http_json(url, payload=None, headers=None, timeout=120):
 
 # ---------- الذاكره ----------
 
-def db_init():
+DB_URL = ""
+USE_PG = False
+
+
+def clean_pg_url(url):
+    """نشيل channel_binding لان بعض نسخ libpq مش بتدعمه."""
+    parts = urlsplit(url)
+    q = [(k, v) for k, v in parse_qsl(parts.query) if k != "channel_binding"]
+    if not any(k == "sslmode" for k, _ in q):
+        q.append(("sslmode", "require"))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
+
+
+def pg_conn():
+    import psycopg2
+    return psycopg2.connect(clean_pg_url(DB_URL))
+
+
+def db_init(url):
+    global DB_URL, USE_PG
+    DB_URL = (url or "").strip()
+    USE_PG = bool(DB_URL)
+    if USE_PG:
+        con = pg_conn()
+        try:
+            cur = con.cursor()
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS messages ("
+                "id BIGSERIAL PRIMARY KEY, chat_id BIGINT NOT NULL,"
+                "role TEXT NOT NULL, content TEXT NOT NULL, ts BIGINT NOT NULL)"
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS messages_chat_idx ON messages (chat_id, id)")
+            con.commit()
+        finally:
+            con.close()
+        print("[db] Postgres")
+        return
     con = sqlite3.connect(DB_FILE, check_same_thread=False)
     con.execute(
         "CREATE TABLE IF NOT EXISTS messages ("
@@ -78,24 +115,72 @@ def db_init():
         "role TEXT NOT NULL, content TEXT NOT NULL, ts INTEGER NOT NULL)"
     )
     con.commit()
-    return con
+    print("[db] SQLite")
 
 
-def db_add(con, chat_id, role, content):
-    con.execute("INSERT INTO messages (chat_id, role, content, ts) VALUES (?,?,?,?)",
-                (chat_id, role, content, int(time.time())))
-    con.commit()
+def db_add(chat_id, role, content):
+    now = int(time.time())
+    if USE_PG:
+        con = pg_conn()
+        try:
+            cur = con.cursor()
+            cur.execute(
+                "INSERT INTO messages (chat_id, role, content, ts) VALUES (%s,%s,%s,%s)",
+                (chat_id, role, content, now),
+            )
+            con.commit()
+        finally:
+            con.close()
+        return
+    con = sqlite3.connect(DB_FILE)
+    try:
+        con.execute("INSERT INTO messages (chat_id, role, content, ts) VALUES (?,?,?,?)",
+                    (chat_id, role, content, now))
+        con.commit()
+    finally:
+        con.close()
 
 
-def db_history(con, chat_id, limit=HISTORY_LIMIT):
-    rows = con.execute("SELECT role, content FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?",
-                       (chat_id, limit)).fetchall()
+def db_history(chat_id, limit=HISTORY_LIMIT):
+    if USE_PG:
+        con = pg_conn()
+        try:
+            cur = con.cursor()
+            cur.execute(
+                "SELECT role, content FROM messages WHERE chat_id=%s ORDER BY id DESC LIMIT %s",
+                (chat_id, limit),
+            )
+            rows = cur.fetchall()
+        finally:
+            con.close()
+        return [{"role": r, "content": c} for r, c in reversed(rows)]
+    con = sqlite3.connect(DB_FILE)
+    try:
+        rows = con.execute(
+            "SELECT role, content FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?",
+            (chat_id, limit),
+        ).fetchall()
+    finally:
+        con.close()
     return [{"role": r, "content": c} for r, c in reversed(rows)]
 
 
-def db_reset(con, chat_id):
-    con.execute("DELETE FROM messages WHERE chat_id=?", (chat_id,))
-    con.commit()
+def db_reset(chat_id):
+    if USE_PG:
+        con = pg_conn()
+        try:
+            cur = con.cursor()
+            cur.execute("DELETE FROM messages WHERE chat_id=%s", (chat_id,))
+            con.commit()
+        finally:
+            con.close()
+        return
+    con = sqlite3.connect(DB_FILE)
+    try:
+        con.execute("DELETE FROM messages WHERE chat_id=?", (chat_id,))
+        con.commit()
+    finally:
+        con.close()
 
 
 # ---------- تليجرام ----------
@@ -139,7 +224,7 @@ def ask(cfg, messages):
 
 # ---------- المعالجه ----------
 
-def handle(cfg, con, message):
+def handle(cfg, message):
     chat_id = message["chat"]["id"]
     text = (message.get("text") or "").strip()
     if not text:
@@ -149,7 +234,7 @@ def handle(cfg, con, message):
         send(cfg, chat_id, "أهلاً 👋 أنا FLASH. اكتب اللي انت عايزه.")
         return
     if text.startswith("/reset") or text.startswith("/forget"):
-        db_reset(con, chat_id)
+        db_reset(chat_id)
         send(cfg, chat_id, "مسحت الذاكره، نبدأ من الأول.")
         return
     if text.startswith("/id") or text.startswith("/whoami"):
@@ -157,25 +242,24 @@ def handle(cfg, con, message):
         return
 
     tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
-    db_add(con, chat_id, "user", text)
-    messages = [{"role": "system", "content": cfg["SYSTEM_PROMPT"]}] + db_history(con, chat_id)
+    db_add(chat_id, "user", text)
+    messages = [{"role": "system", "content": cfg["SYSTEM_PROMPT"]}] + db_history(chat_id)
     reply = ask(cfg, messages)
-    db_add(con, chat_id, "assistant", reply)
+    db_add(chat_id, "assistant", reply)
     send(cfg, chat_id, reply)
 
 
-def process(cfg, con, update):
+def process(cfg, update):
     msg = update.get("message") or update.get("edited_message")
     if msg:
         try:
-            handle(cfg, con, msg)
+            handle(cfg, msg)
         except Exception as e:
             print("[error] %s" % e)
 
 
 class Handler(BaseHTTPRequestHandler):
     cfg = None
-    con = None
 
     def _ok(self, body=b"ok"):
         self.send_response(200)
@@ -195,13 +279,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         length = int(self.headers.get("content-length", 0))
         raw = self.rfile.read(length) if length else b"{}"
-        # نرد على تليجرام فوراً، وبعدين نعالج في الخلفيه
         self._ok()
         try:
             update = json.loads(raw.decode("utf-8"))
         except Exception:
             return
-        threading.Thread(target=process, args=(self.cfg, self.con, update), daemon=True).start()
+        threading.Thread(target=process, args=(self.cfg, update), daemon=True).start()
 
     def log_message(self, *args):
         pass
@@ -212,9 +295,12 @@ def main():
     if not cfg.get("BOT_TOKEN") or not cfg.get("API_KEY"):
         print("ناقص BOT_TOKEN أو API_KEY")
         return 1
-    con = db_init()
+    try:
+        db_init(cfg.get("DATABASE_URL"))
+    except Exception as e:
+        print("[db] فشل الاتصال بقاعدة البيانات: %s" % e)
+        return 1
     Handler.cfg = cfg
-    Handler.con = con
 
     host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "")
     if host:
