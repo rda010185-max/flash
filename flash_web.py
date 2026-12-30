@@ -413,6 +413,42 @@ def tg_photo_b64(cfg, file_id):
         return base64.b64encode(resp.read()).decode()
 
 
+def tg_file_bytes(cfg, file_id):
+    """بننزل أي ملف من تليجرام."""
+    r = tg(cfg, "getFile", {"file_id": file_id})
+    if not r or not r.get("ok"):
+        return None
+    path = r["result"]["file_path"]
+    url = "https://api.telegram.org/file/bot%s/%s" % (cfg["BOT_TOKEN"], path)
+    with urllib.request.urlopen(url, timeout=120) as resp:
+        return resp.read(), path
+
+
+def eleven_stt(cfg, data, filename="voice.oga"):
+    """تحويل التسجيل الصوتي لنص بـ ElevenLabs."""
+    key = (cfg.get("ELEVENLABS_API_KEY") or "").strip()
+    if not key:
+        return None
+    boundary = "----flash%s" % uuid.uuid4().hex
+    body = bytearray()
+    body.extend(("--%s\r\nContent-Disposition: form-data; name=\"model_id\"\r\n\r\nscribe_v1\r\n"
+                 % boundary).encode("utf-8"))
+    body.extend(("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
+                 "Content-Type: audio/ogg\r\n\r\n" % (boundary, filename)).encode("utf-8"))
+    body.extend(data)
+    body.extend(("\r\n--%s--\r\n" % boundary).encode("utf-8"))
+    req = urllib.request.Request("https://api.elevenlabs.io/v1/speech-to-text", data=bytes(body),
+                                 headers={"xi-api-key": key,
+                                          "Content-Type": "multipart/form-data; boundary=%s" % boundary})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        return (d.get("text") or "").strip()
+    except Exception as e:
+        print("[stt] فشل: %s" % e)
+        return None
+
+
 def ask_vision(cfg, messages):
     """سؤال موديل بيشوف الصور."""
     models = [m.strip() for m in (cfg.get("VISION_MODELS") or "").split(",") if m.strip()]
@@ -435,7 +471,23 @@ def handle(cfg, message):
     chat_id = message["chat"]["id"]
     text = (message.get("text") or "").strip()
     photo = message.get("photo") or None
+    voice_msg = message.get("voice") or message.get("audio") or message.get("video_note") or None
     caption = (message.get("caption") or "").strip()
+    if voice_msg and not text:
+        tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+        try:
+            got = tg_file_bytes(cfg, voice_msg["file_id"])
+        except Exception as e:
+            print("[voice] %s" % e)
+            got = None
+        heard = None
+        if got:
+            data, fpath = got
+            heard = eleven_stt(cfg, data, fpath.rsplit("/", 1)[-1] or "voice.oga")
+        if not heard:
+            send(cfg, chat_id, "مش عارف أسمع التسجيل ده دلوقتي. جرب تبعته تاني، أو اكتب اللي عايزه.")
+            return
+        text = heard
     if not text and not photo:
         send(cfg, chat_id, "مبعتليش كلام ولا صورة، أنا بقرا الكلام المكتوب والصور بس.")
         return
