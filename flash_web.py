@@ -1,0 +1,232 @@
+# FLASH - نسخة الويب هوك (للاستضافه المجانيه)
+# نفس flash.py بس بدل ما يسأل تليجرام، تليجرام هو اللي يبعتله.
+
+import json
+import os
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+DB_FILE = BASE / "flash.db"
+HISTORY_LIMIT = 20
+TG_LIMIT = 4000
+
+DEFAULTS = {
+    "API_BASE": "https://openrouter.ai/api/v1",
+    "MODEL": "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "FALLBACK_MODELS": "z-ai/glm-5.3:free,google/gemma-4-26b-a4b-it:free",
+    "WEBHOOK_PATH": "flash-hook",
+    "SYSTEM_PROMPT": (
+        "انت FLASH، مساعد شخصي بيشتغل على تليجرام. "
+        "اتكلم مع صاحبك بالمصري، ببساطه ومن غير حشو. "
+        "لو مش متأكد من حاجه قول كده. خليك مختصر إلا لو طلب تفاصيل."
+    ),
+}
+
+
+def find_env():
+    p = BASE / "flash.env"
+    if p.exists():
+        return p
+    for pattern in ("flash*.env*", "*.env*"):
+        for cand in sorted(BASE.glob(pattern)):
+            if cand.is_file():
+                return cand
+    return None
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    path = find_env()
+    if path is not None:
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT"]:
+        if os.environ.get(key):
+            cfg[key] = os.environ[key]
+    return cfg
+
+
+def http_json(url, payload=None, headers=None, timeout=120):
+    data = None
+    hdrs = {"Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+# ---------- الذاكره ----------
+
+def db_init():
+    con = sqlite3.connect(DB_FILE, check_same_thread=False)
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS messages ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,"
+        "role TEXT NOT NULL, content TEXT NOT NULL, ts INTEGER NOT NULL)"
+    )
+    con.commit()
+    return con
+
+
+def db_add(con, chat_id, role, content):
+    con.execute("INSERT INTO messages (chat_id, role, content, ts) VALUES (?,?,?,?)",
+                (chat_id, role, content, int(time.time())))
+    con.commit()
+
+
+def db_history(con, chat_id, limit=HISTORY_LIMIT):
+    rows = con.execute("SELECT role, content FROM messages WHERE chat_id=? ORDER BY id DESC LIMIT ?",
+                       (chat_id, limit)).fetchall()
+    return [{"role": r, "content": c} for r, c in reversed(rows)]
+
+
+def db_reset(con, chat_id):
+    con.execute("DELETE FROM messages WHERE chat_id=?", (chat_id,))
+    con.commit()
+
+
+# ---------- تليجرام ----------
+
+def tg(cfg, method, payload, timeout=70):
+    url = "https://api.telegram.org/bot%s/%s" % (cfg["BOT_TOKEN"], method)
+    try:
+        return http_json(url, payload, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        print("[telegram] %s -> %s %s" % (method, e.code, e.read().decode("utf-8", "replace")[:200]))
+    except Exception as e:
+        print("[telegram] %s -> %s" % (method, e))
+    return None
+
+
+def send(cfg, chat_id, text):
+    text = text or "(فاضي)"
+    for i in range(0, len(text), TG_LIMIT):
+        tg(cfg, "sendMessage", {"chat_id": chat_id, "text": text[i:i + TG_LIMIT]})
+
+
+# ---------- الموديل ----------
+
+def ask(cfg, messages):
+    models = [cfg["MODEL"]] + [m.strip() for m in cfg["FALLBACK_MODELS"].split(",") if m.strip()]
+    last = "مفيش موديل رد"
+    for model in models:
+        try:
+            data = http_json(cfg["API_BASE"].rstrip("/") + "/chat/completions",
+                             {"model": model, "messages": messages, "temperature": 0.7},
+                             {"Authorization": "Bearer %s" % cfg["API_KEY"]})
+            return data["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as e:
+            last = "%s -> %s" % (model, e.code)
+            print("[llm] " + last)
+        except Exception as e:
+            last = "%s -> %s" % (model, e)
+            print("[llm] " + last)
+    return "معلش، الموديل مش راضي يرد دلوقتي."
+
+
+# ---------- المعالجه ----------
+
+def handle(cfg, con, message):
+    chat_id = message["chat"]["id"]
+    text = (message.get("text") or "").strip()
+    if not text:
+        send(cfg, chat_id, "مبعتليش نص، أنا بقرا الكلام المكتوب بس.")
+        return
+    if text.startswith("/start"):
+        send(cfg, chat_id, "أهلاً 👋 أنا FLASH. اكتب اللي انت عايزه.")
+        return
+    if text.startswith("/reset") or text.startswith("/forget"):
+        db_reset(con, chat_id)
+        send(cfg, chat_id, "مسحت الذاكره، نبدأ من الأول.")
+        return
+    if text.startswith("/id") or text.startswith("/whoami"):
+        send(cfg, chat_id, "رقم الشات: %s" % chat_id)
+        return
+
+    tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+    db_add(con, chat_id, "user", text)
+    messages = [{"role": "system", "content": cfg["SYSTEM_PROMPT"]}] + db_history(con, chat_id)
+    reply = ask(cfg, messages)
+    db_add(con, chat_id, "assistant", reply)
+    send(cfg, chat_id, reply)
+
+
+def process(cfg, con, update):
+    msg = update.get("message") or update.get("edited_message")
+    if msg:
+        try:
+            handle(cfg, con, msg)
+        except Exception as e:
+            print("[error] %s" % e)
+
+
+class Handler(BaseHTTPRequestHandler):
+    cfg = None
+    con = None
+
+    def _ok(self, body=b"ok"):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self._ok(b"FLASH is alive")
+
+    def do_POST(self):
+        path = self.path.strip("/")
+        if path != self.cfg["WEBHOOK_PATH"]:
+            self.send_response(404)
+            self.end_headers()
+            return
+        length = int(self.headers.get("content-length", 0))
+        raw = self.rfile.read(length) if length else b"{}"
+        # نرد على تليجرام فوراً، وبعدين نعالج في الخلفيه
+        self._ok()
+        try:
+            update = json.loads(raw.decode("utf-8"))
+        except Exception:
+            return
+        threading.Thread(target=process, args=(self.cfg, self.con, update), daemon=True).start()
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    cfg = load_config()
+    if not cfg.get("BOT_TOKEN") or not cfg.get("API_KEY"):
+        print("ناقص BOT_TOKEN أو API_KEY")
+        return 1
+    con = db_init()
+    Handler.cfg = cfg
+    Handler.con = con
+
+    host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "")
+    if host:
+        hook = "https://%s/%s" % (host, cfg["WEBHOOK_PATH"])
+        r = tg(cfg, "setWebhook", {"url": hook, "drop_pending_updates": True})
+        print("webhook -> %s : %s" % (hook, r))
+
+    port = int(cfg.get("PORT") or os.environ.get("PORT") or 8080)
+    srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    print("FLASH web شغال على بورت %s" % port)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
