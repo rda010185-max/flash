@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -25,7 +26,7 @@ DEFAULTS = {
     "FALLBACK_MODELS": "z-ai/glm-5.3:free,google/gemma-4-26b-a4b-it:free",
     "WEBHOOK_PATH": "flash-hook",
     "VOICE": "ar-EG-SalmaNeural",
-    "VOICE_MODE": "voice",
+    "VOICE_MODE": "text",
     "SYSTEM_PROMPT": (
         "انت FLASH، مساعد شخصي بيشتغل على تليجرام. "
         "اتكلم مع صاحبك بالمصري، ببساطه ومن غير حشو. "
@@ -233,13 +234,32 @@ def tg_upload(cfg, method, chat_id, filename, mime, data, timeout=120):
     return None
 
 
+VOICE_TRIGGERS = ("فويس", "ريكورد", "ريكرد", "تسجيل صوتي", "بصوت", "صوتك", "صوت")
+
+
+def wants_voice(text):
+    t = (text or "").strip().lower()
+    if t.startswith("/voice"):
+        return True
+    return any(w in t for w in VOICE_TRIGGERS)
+
+
+def clean_for_speech(text):
+    t = text or ""
+    t = re.sub(r"\*[^*]*\*", " ", t)
+    t = re.sub(r"\([^)]*\)", " ", t)
+    t = re.sub(r"\[[^\]]*\]", " ", t)
+    t = re.sub(r"[*_#`>]", "", t)
+    return " ".join(t.split())
+
+
 def tts_mp3(text, voice):
     """نحوّل النص لصوت mp3 بـ edge-tts (مجاني من غير مفتاح)."""
     import edge_tts
 
     async def _run():
         buf = bytearray()
-        async for chunk in edge_tts.Communicate(text, voice).stream():
+        async for chunk in edge_tts.Communicate(text, voice, rate="-5%").stream():
             if chunk.get("type") == "audio":
                 buf.extend(chunk["data"])
         return bytes(buf)
@@ -249,7 +269,7 @@ def tts_mp3(text, voice):
 
 def send_voice(cfg, chat_id, text):
     """نرد بصوت، ولو حصلت مشكلة نرجع للنص."""
-    clean = (text or "").strip()
+    clean = clean_for_speech(text)
     if not clean:
         return
     if len(clean) > 1200:
@@ -303,14 +323,6 @@ def handle(cfg, message):
         db_reset(chat_id)
         send(cfg, chat_id, "مسحت الذاكره، نبدأ من الأول.")
         return
-    if text.startswith("/voice"):
-        cfg["VOICE_MODE"] = "voice"
-        send(cfg, chat_id, "تمام، هرد عليك بصوت من دلوقتي.")
-        return
-    if text.startswith("/text"):
-        cfg["VOICE_MODE"] = "text"
-        send(cfg, chat_id, "تمام، هرد عليك كتابة من دلوقتي.")
-        return
     if text.startswith("/id") or text.startswith("/whoami"):
         send(cfg, chat_id, "رقم الشات: %s" % chat_id)
         return
@@ -320,14 +332,16 @@ def handle(cfg, message):
     messages = [{"role": "system", "content": cfg["SYSTEM_PROMPT"]}] + db_history(chat_id)
     reply = ask(cfg, messages)
     db_add(chat_id, "assistant", reply)
-    mode = (cfg.get("VOICE_MODE") or "voice").lower()
-    if mode == "text":
-        send(cfg, chat_id, reply)
+    mode = (cfg.get("VOICE_MODE") or "text").lower()
+    if mode == "voice":
+        send_voice(cfg, chat_id, reply)
     elif mode == "both":
         send(cfg, chat_id, reply)
         send_voice(cfg, chat_id, reply)
-    else:
+    elif wants_voice(text):
         send_voice(cfg, chat_id, reply)
+    else:
+        send(cfg, chat_id, reply)
 
 
 def process(cfg, update):
