@@ -1,6 +1,7 @@
 # FLASH - نسخه الويب هوك (للاستضافه المجانيه)
 # الذاكره بقت في Postgres (Neon) لو فيه DATABASE_URL، ولو مش موجود بترجع SQLite محلي.
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -8,6 +9,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
@@ -22,6 +24,8 @@ DEFAULTS = {
     "MODEL": "nvidia/nemotron-3-ultra-550b-a55b:free",
     "FALLBACK_MODELS": "z-ai/glm-5.3:free,google/gemma-4-26b-a4b-it:free",
     "WEBHOOK_PATH": "flash-hook",
+    "VOICE": "ar-EG-SalmaNeural",
+    "VOICE_MODE": "voice",
     "SYSTEM_PROMPT": (
         "انت FLASH، مساعد شخصي بيشتغل على تليجرام. "
         "اتكلم مع صاحبك بالمصري، ببساطه ومن غير حشو. "
@@ -51,7 +55,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -202,6 +206,68 @@ def send(cfg, chat_id, text):
         tg(cfg, "sendMessage", {"chat_id": chat_id, "text": text[i:i + TG_LIMIT]})
 
 
+def tg_upload(cfg, method, chat_id, filename, mime, data, timeout=120):
+    """رفع ملف لتليجرام (multipart)."""
+    url = "https://api.telegram.org/bot%s/%s" % (cfg["BOT_TOKEN"], method)
+    boundary = "----flash%s" % uuid.uuid4().hex
+    body = bytearray()
+
+    def part(name, value):
+        body.extend(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                     % (boundary, name, value)).encode("utf-8"))
+
+    part("chat_id", str(chat_id))
+    body.extend(("--%s\r\nContent-Disposition: form-data; name=\"voice\"; filename=\"%s\"\r\n"
+                 "Content-Type: %s\r\n\r\n" % (boundary, filename, mime)).encode("utf-8"))
+    body.extend(data)
+    body.extend(("\r\n--%s--\r\n" % boundary).encode("utf-8"))
+    req = urllib.request.Request(url, data=bytes(body), headers={
+        "Content-Type": "multipart/form-data; boundary=%s" % boundary})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        print("[telegram] %s -> %s %s" % (method, e.code, e.read().decode("utf-8", "replace")[:200]))
+    except Exception as e:
+        print("[telegram] %s -> %s" % (method, e))
+    return None
+
+
+def tts_mp3(text, voice):
+    """نحوّل النص لصوت mp3 بـ edge-tts (مجاني من غير مفتاح)."""
+    import edge_tts
+
+    async def _run():
+        buf = bytearray()
+        async for chunk in edge_tts.Communicate(text, voice).stream():
+            if chunk.get("type") == "audio":
+                buf.extend(chunk["data"])
+        return bytes(buf)
+
+    return asyncio.run(_run())
+
+
+def send_voice(cfg, chat_id, text):
+    """نرد بصوت، ولو حصلت مشكلة نرجع للنص."""
+    clean = (text or "").strip()
+    if not clean:
+        return
+    if len(clean) > 1200:
+        clean = clean[:1200].rsplit(" ", 1)[0] + " ..."
+    try:
+        audio = tts_mp3(clean, cfg.get("VOICE") or "ar-EG-SalmaNeural")
+    except Exception as e:
+        print("[tts] فشل: %s" % e)
+        send(cfg, chat_id, text)
+        return
+    if not audio:
+        send(cfg, chat_id, text)
+        return
+    r = tg_upload(cfg, "sendVoice", chat_id, "reply.mp3", "audio/mpeg", audio)
+    if not r or not r.get("ok"):
+        send(cfg, chat_id, text)
+
+
 # ---------- الموديل ----------
 
 def ask(cfg, messages):
@@ -237,6 +303,14 @@ def handle(cfg, message):
         db_reset(chat_id)
         send(cfg, chat_id, "مسحت الذاكره، نبدأ من الأول.")
         return
+    if text.startswith("/voice"):
+        cfg["VOICE_MODE"] = "voice"
+        send(cfg, chat_id, "تمام، هرد عليك بصوت من دلوقتي.")
+        return
+    if text.startswith("/text"):
+        cfg["VOICE_MODE"] = "text"
+        send(cfg, chat_id, "تمام، هرد عليك كتابة من دلوقتي.")
+        return
     if text.startswith("/id") or text.startswith("/whoami"):
         send(cfg, chat_id, "رقم الشات: %s" % chat_id)
         return
@@ -246,7 +320,14 @@ def handle(cfg, message):
     messages = [{"role": "system", "content": cfg["SYSTEM_PROMPT"]}] + db_history(chat_id)
     reply = ask(cfg, messages)
     db_add(chat_id, "assistant", reply)
-    send(cfg, chat_id, reply)
+    mode = (cfg.get("VOICE_MODE") or "voice").lower()
+    if mode == "text":
+        send(cfg, chat_id, reply)
+    elif mode == "both":
+        send(cfg, chat_id, reply)
+        send_voice(cfg, chat_id, reply)
+    else:
+        send_voice(cfg, chat_id, reply)
 
 
 def process(cfg, update):
