@@ -28,6 +28,8 @@ DEFAULTS = {
     "WEBHOOK_PATH": "flash-hook",
     "VOICE": "ar-EG-SalmaNeural",
     "TTS_VOICE": "Sulafat",
+    "EL_VOICE": "EXAVITQu4vr4xnSDxMaL",
+    "EL_MODEL": "eleven_multilingual_v2",
     "TTS_MODEL": "gemini-3.8-flash-tts",
     "VOICE_MODE": "text",
     "SYSTEM_PROMPT": (
@@ -59,7 +61,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -269,6 +271,23 @@ def clean_for_speech(text):
     return " ".join(t.split())
 
 
+def eleven_tts(cfg, text):
+    """صوت ElevenLabs (أعلى جوده). بيرجع mp3 أو None."""
+    key = (cfg.get("ELEVENLABS_API_KEY") or "").strip()
+    if not key:
+        return None
+    voice = cfg.get("EL_VOICE") or "EXAVITQu4vr4xnSDxMaL"
+    model = cfg.get("EL_MODEL") or "eleven_multilingual_v2"
+    url = ("https://api.elevenlabs.io/v1/text-to-speech/%s?output_format=mp3_44100_128" % voice)
+    payload = {"text": text, "model_id": model}
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={
+        "xi-api-key": key,
+        "Content-Type": "application/json",
+    })
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return resp.read()
+
+
 def gemini_tts(cfg, text):
     """صوت Gemini (جوده اعلى). بيرجع mp3 أو None لو مش متاح."""
     key = (cfg.get("GEMINI_API_KEY") or "").strip()
@@ -341,9 +360,14 @@ def send_voice(cfg, chat_id, text):
         clean = clean[:1200].rsplit(" ", 1)[0] + " ..."
     audio = None
     try:
-        audio = gemini_tts(cfg, clean)
+        audio = eleven_tts(cfg, clean)
     except Exception as e:
-        print("[tts-gemini] فشل: %s" % e)
+        print("[tts-eleven] فشل: %s" % e)
+    if not audio:
+        try:
+            audio = gemini_tts(cfg, clean)
+        except Exception as e:
+            print("[tts-gemini] فشل: %s" % e)
     if not audio:
         try:
             audio = tts_mp3(clean, pick_voice(cfg, clean))
