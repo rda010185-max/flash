@@ -369,7 +369,7 @@ VOICE_HINT = (
 CAPS_HINT = (
     "انت جوه تليجرام. تقدر تسمع الرسايل الصوتية، وتشوف الصور، وتبعت رسايل صوتية، وترسم صور، "
     "وتقرا أي لينك، وتعرف مواقيت الصلاة والجو وأسعار الدولار والدهب. متقولش إنك مش قادر على دول. "
-    "اكتب من غير ماركداون، جمل قصيرة، ومتكررش نفس الجملة اللي قلتها قبل كده. "
+    "اكتب من غير ماركداون خالص: ممنوع ** و | و #، وممنوع جداول. جمل قصيرة، ومتكررش نفس الجملة اللي قلتها قبل كده. "
     "علامات لازم تستخدمها بالظبط: [DRAW] وصف انجليزي، [REMIND] التاريخ والوقت ثم | ثم النص، "
     "[NOTE] النص، [FACT] معلومة عن المستخدم، [REACT] إيموجي. "
     "لو طلب صورة أو تعديل على صورة، ارد بـ [DRAW] وبعده وصف انجليزي أمين لطلبه من غير زيادة. "
@@ -785,6 +785,35 @@ def gen_image(cfg, prompt):
     return http_bytes("https://image.pollinations.ai/prompt/%s?width=1024&height=1024&nologo=true" % q, timeout=120)
 
 
+
+def tg_send_document(cfg, chat_id, data, filename="photo.jpg", caption=""):
+    url = "https://api.telegram.org/bot%s/sendDocument" % cfg["BOT_TOKEN"]
+    boundary = "----flash%s" % uuid.uuid4().hex
+    body = bytearray()
+
+    def part(name, value):
+        body.extend(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                     % (boundary, name, value)).encode("utf-8"))
+
+    part("chat_id", str(chat_id))
+    if caption:
+        part("caption", caption[:900])
+    body.extend(("--%s\r\nContent-Disposition: form-data; name=\"document\"; filename=\"%s\"\r\n"
+                 "Content-Type: application/octet-stream\r\n\r\n" % (boundary, filename)).encode("utf-8"))
+    body.extend(data)
+    body.extend(("\r\n--%s--\r\n" % boundary).encode("utf-8"))
+    req = urllib.request.Request(url, data=bytes(body), headers={
+        "Content-Type": "multipart/form-data; boundary=%s" % boundary})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        print("[doc-send] %s %s" % (e.code, e.read().decode("utf-8", "replace")[:200]))
+    except Exception as e:
+        print("[doc-send] %s" % e)
+    return None
+
+
 def tg_send_photo(cfg, chat_id, data, caption=""):
     url = "https://api.telegram.org/bot%s/sendPhoto" % cfg["BOT_TOKEN"]
     boundary = "----flash%s" % uuid.uuid4().hex
@@ -1094,6 +1123,14 @@ PHOTO_STATE = {}
 NEXT_WORDS = ("تانية", "تانيه", "غيرها", "غيرها", "غير", "تاني", "اخرى", "أخرى", "another")
 
 
+def deliver_photo(cfg, chat_id, img, caption=""):
+    if tg_send_photo(cfg, chat_id, img, caption=caption):
+        return True
+    if tg_send_document(cfg, chat_id, img, "photo.jpg", caption):
+        return True
+    return False
+
+
 def send_photo_for(cfg, chat_id, query, next_one=False):
     """بيجيب صورة حقيقية ويبعتها. next_one يعني صورة تانية لنفس الموضوع."""
     key = str(chat_id)
@@ -1107,23 +1144,23 @@ def send_photo_for(cfg, chat_id, query, next_one=False):
             if img:
                 st["idx"] = i
                 PHOTO_STATE[key] = st
-                tg_send_photo(cfg, chat_id, img, caption=lst[i][0] or "")
-                return True
+                if deliver_photo(cfg, chat_id, img, lst[i][0] or ""):
+                    return True
     cands = photo_candidates(query)
     if cands:
         for i, (t, u) in enumerate(cands[:4]):
             img = fetch_photo_url(u)
             if img:
                 PHOTO_STATE[key] = {"query": query, "list": cands, "idx": i}
-                tg_send_photo(cfg, chat_id, img, caption=t or "")
-                return True
+                if deliver_photo(cfg, chat_id, img, t or ""):
+                    return True
     title, img = wiki_photo(query, big=any(w in query for w in QUALITY_WORDS))
     if not img:
         title, img = web_photo(cfg, query)
     if img:
         PHOTO_STATE[key] = {"query": query, "list": [(title, None)], "idx": 0}
-        tg_send_photo(cfg, chat_id, img, caption=title or "")
-        return True
+        if deliver_photo(cfg, chat_id, img, title or ""):
+            return True
     return False
 
 
@@ -1652,7 +1689,7 @@ def handle(cfg, message):
             db_add(chat_id, "user", user_text)
             db_add(chat_id, "assistant", "بعت صورة")
             return
-        send(cfg, chat_id, "مش لاقي صورة حقيقية للحاجة دي، أقدر أرسمها لو تحب.")
+        send(cfg, chat_id, "جربت كذا صورة ومقدرتش أبعتهم. جرب تطلب حاجة تانية أو خليني أرسمها.")
         db_add(chat_id, "user", user_text)
         db_add(chat_id, "assistant", "مفيش صورة حقيقية")
         return
