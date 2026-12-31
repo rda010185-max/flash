@@ -38,7 +38,7 @@ DEFAULTS = {
     "CLOD_MODELS": "clod/gemma-4-31b-it",
     "ZAI_BASE": "https://api.z.ai/api/paas/v4",
     "ZAI_MODELS": "glm-4.5-flash,glm-4.7-flash",
-    "VISION_MODELS": "openrouter/free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free",
+    "VISION_MODELS": "particle-ai/particle-1:free,google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     "EL_MODEL": "eleven_multilingual_v2",
     "TTS_MODEL": "gemini-3.8-flash-tts",
     "VOICE_MODE": "text",
@@ -656,20 +656,35 @@ def eleven_stt(cfg, data, filename="voice.oga"):
         return None
 
 
+VISION_REFUSALS = ("نموذج نصي", "نموذج نصّي", "لا أستطيع رؤية", "لا يمكنني رؤية", "مش قادر أشوف",
+                   "لا أرى الصورة", "لم أستلم الصورة", "مافيش صورة", "لا توجد صورة", "مش شايف صورة",
+                   "can't see", "cannot see", "can not see", "text-based", "text only",
+                   "unable to view", "no image")
+
+
 def ask_vision(cfg, messages):
-    """سؤال موديل بيشوف الصور."""
+    """سؤال موديل بيشوف الصور فعلاً، ولو واحد رد إنه مش شايف بنجرب اللي بعده."""
     models = [m.strip() for m in (cfg.get("VISION_MODELS") or "").split(",") if m.strip()]
     for model in models:
         try:
             data = http_json(cfg["API_BASE"].rstrip("/") + "/chat/completions",
-                             {"model": model, "messages": messages, "temperature": 0.7},
+                             {"model": model, "messages": messages, "temperature": 0.6, "max_tokens": 900},
                              {"Authorization": "Bearer %s" % cfg["API_KEY"]})
-            return data["choices"][0]["message"]["content"]
+            txt = (data["choices"][0]["message"]["content"] or "").strip()
         except urllib.error.HTTPError as e:
             print("[vision] %s -> %s" % (model, e.code))
+            continue
         except Exception as e:
             print("[vision] %s -> %s" % (model, e))
-    return "معلش، مش عارف أشوف الصورة دلوقتي. جرب تاني بعد شوية."
+            continue
+        if not txt:
+            continue
+        low = txt.lower()
+        if any(b in low for b in VISION_REFUSALS):
+            print("[vision] %s refused" % model)
+            continue
+        return txt
+    return "معلش، مش عارف أشوف الصورة دلوقتي. جرب تبعتها تاني بعد شوية."
 
 
 # ---------- المعالجه ----------
@@ -1095,26 +1110,58 @@ def serper_images(cfg, query, num=8):
     return out
 
 
+def _clean_photo_title(t):
+    t = re.sub(r"(?i)^\s*file:\s*", "", (t or "").strip())
+    t = re.sub(r"(?i)\.(jpe?g|png|gif|webp|svg|bmp)$", "", t)
+    return " ".join(t.split())
+
+
+def _norm_photo_text(s):
+    s = (s or "").lower().replace("file:", " ").replace("_", " ")
+    s = re.sub(r"[^\w\u0600-\u06FF]+", " ", s)
+    return " ".join(s.split())
+
+
+def _photo_filter(query, out):
+    """بنسيب بس الصور اللي اسمها فيه نفس الموضوع."""
+    q = _norm_photo_text(query)
+    if not q or not out:
+        return out
+    phrase = [x for x in out if q in _norm_photo_text(x[0])]
+    if phrase:
+        return phrase
+    toks = [w for w in q.split() if len(w) > 2]
+    if toks:
+        good = []
+        for t, u in out:
+            tt = _norm_photo_text(t).split()
+            if all(w in tt for w in toks):
+                good.append((t, u))
+        if good:
+            return good
+    return out
+
+
 def photo_candidates(cfg, query):
-    """بنجمع كذا صورة حقيقية لنفس الموضوع."""
+    """بنجمع كذا صورة حقيقية لنفس الموضوع، جوجل الأول."""
     import urllib.parse
     urls = []
-    urls.extend(serper_images(cfg, query, 8))
-    try:
-        u = ("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=%s"
-             "&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=1400&format=json"
-             % urllib.parse.quote("filetype:bitmap " + query[:100]))
-        d = _wiki_json(u)
-        for p in ((d.get("query") or {}).get("pages") or {}).values():
-            ii = (p.get("imageinfo") or [{}])[0]
-            if str(ii.get("mime", "")).startswith("image/"):
-                src = ii.get("thumburl") or ii.get("url")
-                if src:
-                    urls.append((p.get("title") or query, src))
-    except Exception as e:
-        print("[gallery] %s" % e)
-    if len(urls) < 3:
-        urls.extend(openverse_photos(query, 6))
+    ser = serper_images(cfg, query, 8)
+    urls.extend(ser)
+    if len(ser) < 3:
+        try:
+            u = ("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=%s"
+                 "&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=1400&format=json"
+                 % urllib.parse.quote("filetype:bitmap " + query[:100]))
+            d = _wiki_json(u)
+            for p in ((d.get("query") or {}).get("pages") or {}).values():
+                ii = (p.get("imageinfo") or [{}])[0]
+                if str(ii.get("mime", "")).startswith("image/"):
+                    src = ii.get("thumburl") or ii.get("url")
+                    if src:
+                        urls.append((p.get("title") or query, src))
+        except Exception as e:
+            print("[gallery] %s" % e)
     if len(urls) < 2:
         for lang in ("ar", "en"):
             try:
@@ -1139,19 +1186,19 @@ def photo_candidates(cfg, query):
                             urls.append((p.get("title") or query, src))
             except Exception as e:
                 print("[gallery2] %s" % e)
+    if len(urls) < 3:
+        try:
+            urls.extend(openverse_photos(query, 6))
+        except Exception as e:
+            print("[openverse] %s" % e)
     seen = set()
     out = []
     for t, u in urls:
-        if u in seen:
+        if not u or u in seen:
             continue
         seen.add(u)
-        out.append((t, u))
-    words = [w.lower() for w in query.split() if len(w) > 3]
-    if words:
-        strict = [(t, u) for (t, u) in out if any(w in (t or "").lower() for w in words)]
-        if strict:
-            return sorted(strict, key=lambda x: len(x[0] or ""))
-    return out
+        out.append((_clean_photo_title(t) or query, u))
+    return _photo_filter(query, out)
 
 
 def fetch_photo_url(src):
