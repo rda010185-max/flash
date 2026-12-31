@@ -1041,8 +1041,7 @@ def live_context(cfg, text, chat_id=None):
                 out.append("الحاجات المحفوظة عندك:\n" + "\n".join("- " + r[3] for r in notes))
             rems = ex_rows(chat_id=chat_id, kind="reminder", limit=10)
             if rems:
-                off = int(now_local().utcoffset().total_seconds())
-                lines = ["- %s الساعة %s" % (r[3], time.strftime("%Y-%m-%d %H:%M", time.localtime(r[4] + off))) for r in rems]
+                lines = ["- %s الساعة %s" % (r[3], ar_time(r[4])) for r in rems]
                 out.append("التذكيرات القادمة:\n" + "\n".join(lines))
     except Exception as e:
         print("[notes] %s" % e)
@@ -1083,6 +1082,14 @@ def recent_chats(limit=20):
         return [r[0] for r in rows]
     finally:
         con.close()
+
+
+
+def ar_time(epoch):
+    from datetime import datetime
+    d = datetime.fromtimestamp(epoch, now_local().tzinfo)
+    h = d.hour % 12 or 12
+    return "%d:%02d %s" % (h, d.minute, "ص" if d.hour < 12 else "م")
 
 
 def morning_digest(cfg):
@@ -1276,8 +1283,7 @@ def handle(cfg, message):
             due -= int(now_local().utcoffset().total_seconds())
             if due > time.time() - 120:
                 ex_add(chat_id, "reminder", txt, due)
-                when_h = time.strftime("%H:%M", time.localtime(due + int(now_local().utcoffset().total_seconds())))
-                send(cfg, chat_id, "تمام، هفكرك الساعة %s." % when_h)
+                send(cfg, chat_id, "تمام، هفكرك الساعة %s." % ar_time(due))
                 db_add(chat_id, "user", user_text)
                 db_add(chat_id, "assistant", "ظبطت تذكير")
                 return
