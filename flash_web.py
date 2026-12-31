@@ -34,6 +34,8 @@ DEFAULTS = {
     "NVIDIA_BASE": "https://integrate.api.nvidia.com/v1",
     "NVIDIA_MODELS": "nvidia/nemotron-3-ultra-550b-a55b,qwen/qwen4-35b-a3b",
     "CF_MODELS": "@cf/qwen/qwen3.8-27b,@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "ZAI_BASE": "https://api.z.ai/api/paas/v4",
+    "ZAI_MODELS": "glm-4.5-flash,glm-4.7-flash",
     "VISION_MODELS": "openrouter/free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free",
     "EL_MODEL": "eleven_multilingual_v2",
     "TTS_MODEL": "gemini-3.8-flash-tts",
@@ -67,7 +69,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_MODELS", "NVIDIA_API_KEY", "NVIDIA_BASE", "NVIDIA_MODELS"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_MODELS", "NVIDIA_API_KEY", "NVIDIA_BASE", "NVIDIA_MODELS", "ZAI_API_KEY", "ZAI_BASE", "ZAI_MODELS"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -418,13 +420,23 @@ def ask(cfg, messages):
         for m in (cfg.get("NVIDIA_MODELS") or "").split(","):
             if m.strip():
                 attempts.append((nv_url, m.strip(), nv_key))
+    zai_key = (cfg.get("ZAI_API_KEY") or "").strip()
+    if zai_key:
+        zai_url = (cfg.get("ZAI_BASE") or "https://api.z.ai/api/paas/v4").rstrip("/") + "/chat/completions"
+        for m in (cfg.get("ZAI_MODELS") or "").split(","):
+            if m.strip():
+                attempts.append((zai_url, m.strip(), zai_key))
     for m in [cfg["MODEL"]] + [x.strip() for x in cfg["FALLBACK_MODELS"].split(",") if x.strip()]:
         attempts.append((cfg["API_BASE"].rstrip("/") + "/chat/completions", m, cfg["API_KEY"]))
     for url, model, key in attempts:
         try:
             data = http_json(url, {"model": model, "messages": messages, "temperature": 0.7},
-                             {"Authorization": "Bearer %s" % key})
-            return data["choices"][0]["message"]["content"]
+                             {"Authorization": "Bearer %s" % key}, timeout=75)
+            msg = (data.get("choices") or [{}])[0].get("message") or {}
+            txt = (msg.get("content") or "").strip()
+            if txt:
+                return txt
+            print("[llm] %s -> رد فاضي" % model)
         except urllib.error.HTTPError as e:
             print("[llm] %s -> %s" % (model, e.code))
         except Exception as e:
