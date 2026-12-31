@@ -71,7 +71,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_MODELS", "NVIDIA_API_KEY", "NVIDIA_BASE", "NVIDIA_MODELS", "ZAI_API_KEY", "ZAI_BASE", "ZAI_MODELS", "CLOD_API_KEY", "CLOD_BASE", "CLOD_MODELS", "TAVILY_API_KEY"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_MODELS", "NVIDIA_API_KEY", "NVIDIA_BASE", "NVIDIA_MODELS", "ZAI_API_KEY", "ZAI_BASE", "ZAI_MODELS", "CLOD_API_KEY", "CLOD_BASE", "CLOD_MODELS", "TAVILY_API_KEY", "SERPER_API_KEY"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -1076,10 +1076,30 @@ def openverse_photos(query, limit=6):
     return out
 
 
-def photo_candidates(query):
+
+def serper_images(cfg, query, num=8):
+    """صور من بحث جوجل نفسه عن طريق Serper."""
+    key = (cfg.get("SERPER_API_KEY") or "").strip()
+    if not key:
+        return []
+    out = []
+    try:
+        d = http_json("https://google.serper.dev/images", {"q": query[:120], "num": int(num)},
+                      {"X-API-KEY": key}, timeout=45)
+        for r in d.get("images") or []:
+            u = r.get("imageUrl")
+            if u:
+                out.append((r.get("title") or query, u))
+    except Exception as e:
+        print("[serper] %s" % e)
+    return out
+
+
+def photo_candidates(cfg, query):
     """بنجمع كذا صورة حقيقية لنفس الموضوع."""
     import urllib.parse
     urls = []
+    urls.extend(serper_images(cfg, query, 8))
     try:
         u = ("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=%s"
              "&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=1400&format=json"
@@ -1186,7 +1206,7 @@ def send_photo_for(cfg, chat_id, query, next_one=False):
                 PHOTO_STATE[key] = st
                 if deliver_photo(cfg, chat_id, img, lst[i][0] or ""):
                     return True
-    cands = photo_candidates(query)
+    cands = photo_candidates(cfg, query)
     if cands:
         for i, (t, u) in enumerate(cands[:4]):
             img = fetch_photo_url(u)
@@ -1196,10 +1216,10 @@ def send_photo_for(cfg, chat_id, query, next_one=False):
                     return True
     subj = photo_subject(cfg, query)
     if subj and subj != query:
-        for t2, u2 in photo_candidates(subj)[:3]:
+        for t2, u2 in photo_candidates(cfg, subj)[:3]:
             img2 = fetch_photo_url(u2)
             if img2:
-                PHOTO_STATE[key] = {"query": subj, "list": photo_candidates(subj), "idx": 0}
+                PHOTO_STATE[key] = {"query": subj, "list": photo_candidates(cfg, subj), "idx": 0}
                 if deliver_photo(cfg, chat_id, img2, t2 or ""):
                     return True
         title, img = wiki_photo(subj, big=False)
