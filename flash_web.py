@@ -1194,6 +1194,10 @@ def handle(cfg, message):
         db_reset(chat_id)
         send(cfg, chat_id, "مسحت الذاكرة، نبدأ من الأول.")
         return
+    if text.startswith("/link") or text.startswith("/url"):
+        host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "")
+        send(cfg, chat_id, ("https://%s" % host) if host else "مش عارف اللينك من جوه السيرفر.")
+        return
     if text.startswith("/id") or text.startswith("/whoami"):
         send(cfg, chat_id, "رقم الشات: %s" % chat_id)
         return
