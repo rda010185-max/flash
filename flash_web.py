@@ -1022,6 +1022,111 @@ LAST_IMG = {}
 
 
 
+
+def _wiki_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "FLASH/1.0"})
+    return json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace"))
+
+
+def photo_candidates(query):
+    """بنجمع كذا صورة حقيقية لنفس الموضوع."""
+    import urllib.parse
+    urls = []
+    try:
+        u = ("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=%s"
+             "&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=1400&format=json"
+             % urllib.parse.quote("filetype:bitmap " + query[:100]))
+        d = _wiki_json(u)
+        for p in ((d.get("query") or {}).get("pages") or {}).values():
+            ii = (p.get("imageinfo") or [{}])[0]
+            if str(ii.get("mime", "")).startswith("image/"):
+                src = ii.get("thumburl") or ii.get("url")
+                if src:
+                    urls.append((p.get("title") or query, src))
+    except Exception as e:
+        print("[gallery] %s" % e)
+    if len(urls) < 2:
+        for lang in ("ar", "en"):
+            try:
+                u = ("https://%s.wikipedia.org/w/api.php?action=query&titles=%s&prop=images&imlimit=20"
+                     "&format=json&redirects=1" % (lang, urllib.parse.quote(query[:100])))
+                d = _wiki_json(u)
+                titles = []
+                for p in ((d.get("query") or {}).get("pages") or {}).values():
+                    for i in (p.get("images") or []):
+                        t = i.get("title") or ""
+                        if t.lower().endswith((".jpg", ".jpeg", ".png")) and "icon" not in t.lower():
+                            titles.append(t)
+                if titles:
+                    u2 = ("https://commons.wikimedia.org/w/api.php?action=query&titles=%s&prop=imageinfo"
+                          "&iiprop=url|mime&iiurlwidth=1400&format=json"
+                          % urllib.parse.quote("|".join(titles[:8])))
+                    d2 = _wiki_json(u2)
+                    for p in ((d2.get("query") or {}).get("pages") or {}).values():
+                        ii = (p.get("imageinfo") or [{}])[0]
+                        src = ii.get("thumburl") or ii.get("url")
+                        if src and str(ii.get("mime", "")).startswith("image/"):
+                            urls.append((p.get("title") or query, src))
+            except Exception as e:
+                print("[gallery2] %s" % e)
+    seen = set()
+    out = []
+    for t, u in urls:
+        if u in seen:
+            continue
+        seen.add(u)
+        out.append((t, u))
+    return out
+
+
+def fetch_photo_url(src):
+    try:
+        data = http_bytes(src, timeout=60)
+        if len(data) > 3000 and data[:2] in (b"\xff\xd8", b"\x89P"):
+            return data
+    except Exception as e:
+        print("[fetchphoto] %s" % e)
+    return None
+
+
+
+PHOTO_STATE = {}
+NEXT_WORDS = ("تانية", "تانيه", "غيرها", "غيرها", "غير", "تاني", "اخرى", "أخرى", "another")
+
+
+def send_photo_for(cfg, chat_id, query, next_one=False):
+    """بيجيب صورة حقيقية ويبعتها. next_one يعني صورة تانية لنفس الموضوع."""
+    key = str(chat_id)
+    st = PHOTO_STATE.get(key) or {}
+    if next_one and st.get("list"):
+        lst = st["list"]
+        idx = (st.get("idx", 0) + 1) % len(lst)
+        for step in range(len(lst)):
+            i = (idx + step) % len(lst)
+            img = fetch_photo_url(lst[i][1])
+            if img:
+                st["idx"] = i
+                PHOTO_STATE[key] = st
+                tg_send_photo(cfg, chat_id, img, caption=lst[i][0] or "")
+                return True
+    cands = photo_candidates(query)
+    if cands:
+        for i, (t, u) in enumerate(cands[:4]):
+            img = fetch_photo_url(u)
+            if img:
+                PHOTO_STATE[key] = {"query": query, "list": cands, "idx": i}
+                tg_send_photo(cfg, chat_id, img, caption=t or "")
+                return True
+    title, img = wiki_photo(query, big=any(w in query for w in QUALITY_WORDS))
+    if not img:
+        title, img = web_photo(cfg, query)
+    if img:
+        PHOTO_STATE[key] = {"query": query, "list": [(title, None)], "idx": 0}
+        tg_send_photo(cfg, chat_id, img, caption=title or "")
+        return True
+    return False
+
+
 LAST_PHOTO = {}
 QUALITY_WORDS = ("جودة", "جوده", "أعلى", "اعلى", "أوضح", "اوضح", "أكبر", "اكبر", "أحسن", "احسن", "دقة", "دقه")
 
@@ -1082,6 +1187,10 @@ def web_photo(cfg, query):
         if img_url.startswith("//"):
             img_url = "https:" + img_url
         if not img_url.startswith("http"):
+            continue
+        title_l = (r.get("title") or "").lower()
+        words = [w for w in query.split() if len(w) > 2]
+        if words and not any(w.lower() in title_l or w.lower() in url.lower() for w in words):
             continue
         try:
             data2 = http_bytes(img_url, timeout=45)
@@ -1384,15 +1493,8 @@ def handle(cfg, message):
             q = q.replace(w, " ")
         q = " ".join(q.split())
         subj = q or text
-        big = any(w in text for w in QUALITY_WORDS)
-        if big and LAST_PHOTO.get(str(chat_id)):
-            subj = LAST_PHOTO[str(chat_id)]
-        title, img = wiki_photo(subj, big=big)
-        if not img:
-            title, img = web_photo(cfg, subj)
-        if img:
-            LAST_PHOTO[str(chat_id)] = subj
-            tg_send_photo(cfg, chat_id, img, caption=title or "")
+        nxt = any(w in text for w in NEXT_WORDS)
+        if send_photo_for(cfg, chat_id, subj, next_one=nxt):
             db_add(chat_id, "user", text)
             db_add(chat_id, "assistant", "بعت صورة")
             return
@@ -1545,17 +1647,8 @@ def handle(cfg, message):
     mphoto = re.search(r"\[PHOTO\]\s*(.+)", reply, re.S)
     if mphoto:
         q = " ".join(mphoto.group(1).split())[:100]
-        big = any(w in user_text for w in QUALITY_WORDS)
-        if big and LAST_PHOTO.get(str(chat_id)):
-            q = LAST_PHOTO[str(chat_id)]
-        title, img = wiki_photo(q, big=big)
-        if not img:
-            title, img = web_photo(cfg, q)
-        if not img and LAST_PHOTO.get(str(chat_id)) and not big:
-            title, img = wiki_photo(LAST_PHOTO[str(chat_id)])
-        if img:
-            LAST_PHOTO[str(chat_id)] = q
-            tg_send_photo(cfg, chat_id, img, caption=title or "")
+        nxt = any(w in user_text for w in NEXT_WORDS)
+        if send_photo_for(cfg, chat_id, q, next_one=nxt):
             db_add(chat_id, "user", user_text)
             db_add(chat_id, "assistant", "بعت صورة")
             return
