@@ -1022,8 +1022,12 @@ LAST_IMG = {}
 
 
 
-def wiki_photo(query):
-    """بنجيب صورة حقيقية من ويكيبيديا."""
+LAST_PHOTO = {}
+QUALITY_WORDS = ("جودة", "جوده", "أعلى", "اعلى", "أوضح", "اوضح", "أكبر", "اكبر", "أحسن", "احسن", "دقة", "دقه")
+
+
+def wiki_photo(query, big=False):
+    """بنجيب صورة حقيقية من ويكيبيديا. لو big بنجيب الأصلية بأعلى جودة."""
     import urllib.parse
     for lang in ("ar", "en"):
         try:
@@ -1033,7 +1037,10 @@ def wiki_photo(query):
             req = urllib.request.Request(url, headers={"User-Agent": "FLASH/1.0"})
             d = json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace"))
             for p in ((d.get("query") or {}).get("pages") or {}).values():
-                src = ((p.get("thumbnail") or {}).get("source") or (p.get("original") or {}).get("source"))
+                if big:
+                    src = ((p.get("original") or {}).get("source") or (p.get("thumbnail") or {}).get("source"))
+                else:
+                    src = ((p.get("thumbnail") or {}).get("source") or (p.get("original") or {}).get("source"))
                 if src:
                     data = http_bytes(src, timeout=60)
                     if len(data) > 2000:
@@ -1376,10 +1383,15 @@ def handle(cfg, message):
         for w in PHOTO_WORDS + ("هات", "جيب", "اعمل", "عايز", "لي", "ليا", "من", "على"):
             q = q.replace(w, " ")
         q = " ".join(q.split())
-        title, img = wiki_photo(q or text)
+        subj = q or text
+        big = any(w in text for w in QUALITY_WORDS)
+        if big and LAST_PHOTO.get(str(chat_id)):
+            subj = LAST_PHOTO[str(chat_id)]
+        title, img = wiki_photo(subj, big=big)
         if not img:
-            title, img = web_photo(cfg, q or text)
+            title, img = web_photo(cfg, subj)
         if img:
+            LAST_PHOTO[str(chat_id)] = subj
             tg_send_photo(cfg, chat_id, img, caption=title or "")
             db_add(chat_id, "user", text)
             db_add(chat_id, "assistant", "بعت صورة")
@@ -1533,10 +1545,16 @@ def handle(cfg, message):
     mphoto = re.search(r"\[PHOTO\]\s*(.+)", reply, re.S)
     if mphoto:
         q = " ".join(mphoto.group(1).split())[:100]
-        title, img = wiki_photo(q)
+        big = any(w in user_text for w in QUALITY_WORDS)
+        if big and LAST_PHOTO.get(str(chat_id)):
+            q = LAST_PHOTO[str(chat_id)]
+        title, img = wiki_photo(q, big=big)
         if not img:
             title, img = web_photo(cfg, q)
+        if not img and LAST_PHOTO.get(str(chat_id)) and not big:
+            title, img = wiki_photo(LAST_PHOTO[str(chat_id)])
         if img:
+            LAST_PHOTO[str(chat_id)] = q
             tg_send_photo(cfg, chat_id, img, caption=title or "")
             db_add(chat_id, "user", user_text)
             db_add(chat_id, "assistant", "بعت صورة")
