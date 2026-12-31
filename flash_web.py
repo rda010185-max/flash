@@ -34,6 +34,8 @@ DEFAULTS = {
     "NVIDIA_BASE": "https://integrate.api.nvidia.com/v1",
     "NVIDIA_MODELS": "nvidia/nemotron-3-ultra-550b-a55b,qwen/qwen4-35b-a3b",
     "CF_MODELS": "@cf/qwen/qwen3.8-27b,@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "CLOD_BASE": "https://api.clod.io/v1",
+    "CLOD_MODELS": "clod/gemma-4-31b-it",
     "ZAI_BASE": "https://api.z.ai/api/paas/v4",
     "ZAI_MODELS": "glm-4.5-flash,glm-4.7-flash",
     "VISION_MODELS": "openrouter/free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free",
@@ -69,7 +71,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_MODELS", "NVIDIA_API_KEY", "NVIDIA_BASE", "NVIDIA_MODELS", "ZAI_API_KEY", "ZAI_BASE", "ZAI_MODELS"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_MODELS", "NVIDIA_API_KEY", "NVIDIA_BASE", "NVIDIA_MODELS", "ZAI_API_KEY", "ZAI_BASE", "ZAI_MODELS", "CLOD_API_KEY", "CLOD_BASE", "CLOD_MODELS"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -420,6 +422,12 @@ def ask(cfg, messages):
         for m in (cfg.get("NVIDIA_MODELS") or "").split(","):
             if m.strip():
                 attempts.append((nv_url, m.strip(), nv_key))
+    clod_key = (cfg.get("CLOD_API_KEY") or "").strip()
+    if clod_key:
+        clod_url = (cfg.get("CLOD_BASE") or "https://api.clod.io/v1").rstrip("/") + "/chat/completions"
+        for m in (cfg.get("CLOD_MODELS") or "").split(","):
+            if m.strip():
+                attempts.append((clod_url, m.strip(), clod_key))
     zai_key = (cfg.get("ZAI_API_KEY") or "").strip()
     if zai_key:
         zai_url = (cfg.get("ZAI_BASE") or "https://api.z.ai/api/paas/v4").rstrip("/") + "/chat/completions"
