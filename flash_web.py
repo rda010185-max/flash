@@ -1057,6 +1057,25 @@ def _wiki_json(url):
     return json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace"))
 
 
+
+def openverse_photos(query, limit=6):
+    """صور من مكتبة Openverse (فليكر ومتاحف وغيرها) - مجانية وبلا مفتاح."""
+    import urllib.parse
+    out = []
+    try:
+        url = ("https://api.openverse.org/v1/images/?q=%s&page_size=%d"
+               % (urllib.parse.quote(query[:120]), int(limit)))
+        req = urllib.request.Request(url, headers={"User-Agent": "FLASH/1.0"})
+        d = json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace"))
+        for r in d.get("results") or []:
+            u = r.get("url")
+            if u:
+                out.append((r.get("title") or query, u))
+    except Exception as e:
+        print("[openverse] %s" % e)
+    return out
+
+
 def photo_candidates(query):
     """بنجمع كذا صورة حقيقية لنفس الموضوع."""
     import urllib.parse
@@ -1074,6 +1093,8 @@ def photo_candidates(query):
                     urls.append((p.get("title") or query, src))
     except Exception as e:
         print("[gallery] %s" % e)
+    if len(urls) < 3:
+        urls.extend(openverse_photos(query, 6))
     if len(urls) < 2:
         for lang in ("ar", "en"):
             try:
