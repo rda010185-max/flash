@@ -680,6 +680,43 @@ def image_prompt(cfg, text):
         return text
 
 
+
+YT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+         "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+
+
+def yt_search(query, n=5):
+    import urllib.parse
+    url = ("https://www.youtube.com/results?search_query=%s&hl=ar"
+           % urllib.parse.quote(query[:150]))
+    req = urllib.request.Request(url, headers={"User-Agent": YT_UA, "Accept-Language": "ar,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=45) as r:
+        h = r.read().decode("utf-8", "replace")
+    out = []
+    for c in h.split('"videoRenderer":')[1:16]:
+        vid = re.search(r'"videoId":"([\w-]{11})"', c)
+        ttl = re.search(r'"title":\{"runs":\[\{"text":"(.*?)"\}', c)
+        dur = re.search(r'"lengthText":\{"accessibility".*?"simpleText":"([\d:]+)"', c)
+        ch = re.search(r'"ownerText":\{"runs":\[\{"text":"(.*?)"', c)
+        if vid and ttl:
+            out.append("- %s | %s | %s\n  https://youtu.be/%s" % (
+                ttl.group(1), ch.group(1) if ch else "", dur.group(1) if dur else "", vid.group(1)))
+        if len(out) >= n:
+            break
+    return "\n".join(out)
+
+
+YT_TRIGGERS = ("يوتيوب", "youtube", "يو تيوب", "يوتوب")
+
+
+def yt_query_from(text):
+    q = text
+    for w in YT_TRIGGERS + ("هات", "لينكات", "لينك", "فيديوهات", "فيديو", "ابحث", "دور", "عن", "ليا", "لي"):
+        q = q.replace(w, " ")
+    q = " ".join(q.split())
+    return q or text
+
+
 DRAW_WORDS = ("ارسم", "ارسملي", "ارسم لى", "اعمل صورة", "اعملي صورة", "صمم صورة", "ولد صورة", "generate image", "draw ")
 
 
@@ -702,6 +739,14 @@ def live_context(text):
             out.append(weather_line())
     except Exception as e:
         print("[weather] %s" % e)
+    try:
+        if any(k in t for k in YT_TRIGGERS):
+            q = yt_query_from(text)
+            y = yt_search(q)
+            if y:
+                out.append("نتايج بحث يوتيوب عن \"%s\" (ابعت اللينكات زي ما هي):\n%s" % (q, y))
+    except Exception as e:
+        print("[yt] %s" % e)
     try:
         if any(k in t for k in ("الدولار", "الدهب", "الذهب", "العملات", "الجنيه مقابل")):
             m = money_line()
