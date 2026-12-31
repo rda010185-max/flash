@@ -1131,6 +1131,20 @@ def deliver_photo(cfg, chat_id, img, caption=""):
     return False
 
 
+
+def photo_subject(cfg, text):
+    """بنستخرج اسم الشخص أو المكان بالإنجليزي عشان البحث يلاقيه."""
+    try:
+        r = ask(cfg, [
+            {"role": "system", "content": "Extract the main subject (person, place, or thing) from the user's request. If it is a famous person or place, output its common English name. Output only the name, no quotes, no explanation."},
+            {"role": "user", "content": text[:300]},
+        ])
+        return (r or "").strip().strip('"').replace("\n", " ")[:60]
+    except Exception as e:
+        print("[subject] %s" % e)
+        return ""
+
+
 def send_photo_for(cfg, chat_id, query, next_one=False):
     """بيجيب صورة حقيقية ويبعتها. next_one يعني صورة تانية لنفس الموضوع."""
     key = str(chat_id)
@@ -1154,6 +1168,21 @@ def send_photo_for(cfg, chat_id, query, next_one=False):
                 PHOTO_STATE[key] = {"query": query, "list": cands, "idx": i}
                 if deliver_photo(cfg, chat_id, img, t or ""):
                     return True
+    subj = photo_subject(cfg, query)
+    if subj and subj != query:
+        for t2, u2 in photo_candidates(subj)[:3]:
+            img2 = fetch_photo_url(u2)
+            if img2:
+                PHOTO_STATE[key] = {"query": subj, "list": photo_candidates(subj), "idx": 0}
+                if deliver_photo(cfg, chat_id, img2, t2 or ""):
+                    return True
+        title, img = wiki_photo(subj, big=False)
+        if not img:
+            title, img = web_photo(cfg, subj)
+        if img:
+            PHOTO_STATE[key] = {"query": subj, "list": [(title, None)], "idx": 0}
+            if deliver_photo(cfg, chat_id, img, title or ""):
+                return True
     title, img = wiki_photo(query, big=any(w in query for w in QUALITY_WORDS))
     if not img:
         title, img = web_photo(cfg, query)
@@ -1393,6 +1422,8 @@ def is_degenerate(reply, prev):
         return True
     if prev and r == prev.strip():
         return True
+    if r in ("بعت صورة", "[بعت صورة]", "بعت الصورة"):
+        return True
     if len(r) < 80 and ("مساعدك الشخصي" in r or "FLASH،" in r):
         return True
     return False
@@ -1533,7 +1564,6 @@ def handle(cfg, message):
         nxt = any(w in text for w in NEXT_WORDS)
         if send_photo_for(cfg, chat_id, subj, next_one=nxt):
             db_add(chat_id, "user", text)
-            db_add(chat_id, "assistant", "بعت صورة")
             return
 
     if text and not photo and wants_image(text):
@@ -1543,7 +1573,6 @@ def handle(cfg, message):
             data = gen_image(cfg, pr)
             if tg_send_photo(cfg, chat_id, data, caption="اتفضل"):
                 db_add(chat_id, "user", text)
-                db_add(chat_id, "assistant", "بعت صورة")
                 return
             send(cfg, chat_id, "مش عارف أطلع الصورة دلوقتي، جرب تاني بعد شوية.")
             return
@@ -1687,7 +1716,6 @@ def handle(cfg, message):
         nxt = any(w in user_text for w in NEXT_WORDS)
         if send_photo_for(cfg, chat_id, q, next_one=nxt):
             db_add(chat_id, "user", user_text)
-            db_add(chat_id, "assistant", "بعت صورة")
             return
         send(cfg, chat_id, "جربت كذا صورة ومقدرتش أبعتهم. جرب تطلب حاجة تانية أو خليني أرسمها.")
         db_add(chat_id, "user", user_text)
@@ -1701,10 +1729,9 @@ def handle(cfg, message):
             if pr:
                 try:
                     img = gen_image(cfg, pr)
-                    if tg_send_photo(cfg, chat_id, img, caption="اتفضل"):
+                    if deliver_photo(cfg, chat_id, img, "اتفضل"):
                         LAST_IMG[str(chat_id)] = pr
                         db_add(chat_id, "user", user_text)
-                        db_add(chat_id, "assistant", "بعت صورة")
                         return
                 except Exception as e:
                     print("[img2] %s" % e)
