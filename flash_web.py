@@ -31,6 +31,7 @@ DEFAULTS = {
     "EL_VOICE": "EXAVITQu4vr4xnSDxMaL",
     "GROQ_BASE": "https://api.groq.com/openai/v1",
     "GROQ_MODELS": "qwen/qwen3.8-27b,openai/gpt-oss-120b",
+    "CF_MODELS": "@cf/qwen/qwen3.8-27b,@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "VISION_MODELS": "openrouter/free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free",
     "EL_MODEL": "eleven_multilingual_v2",
     "TTS_MODEL": "gemini-3.8-flash-tts",
@@ -64,7 +65,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_MODELS"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -402,6 +403,13 @@ def ask(cfg, messages):
             if m.strip():
                 attempts.append(((cfg.get("GROQ_BASE") or "https://api.groq.com/openai/v1").rstrip("/") + "/chat/completions",
                                  m.strip(), groq_key))
+    cf_token = (cfg.get("CF_API_TOKEN") or "").strip()
+    cf_acct = (cfg.get("CF_ACCOUNT_ID") or "").strip()
+    if cf_token and cf_acct:
+        cf_url = ("https://api.cloudflare.com/client/v4/accounts/%s/ai/v1/chat/completions" % cf_acct)
+        for m in (cfg.get("CF_MODELS") or "").split(","):
+            if m.strip():
+                attempts.append((cf_url, m.strip(), cf_token))
     for m in [cfg["MODEL"]] + [x.strip() for x in cfg["FALLBACK_MODELS"].split(",") if x.strip()]:
         attempts.append((cfg["API_BASE"].rstrip("/") + "/chat/completions", m, cfg["API_KEY"]))
     for url, model, key in attempts:
