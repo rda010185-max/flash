@@ -18,7 +18,7 @@ from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
 BASE = Path(__file__).resolve().parent
 DB_FILE = BASE / "flash.db"
-HISTORY_LIMIT = 30
+HISTORY_LIMIT = 100
 TG_LIMIT = 4000
 
 DEFAULTS = {
@@ -151,6 +151,7 @@ def db_init(url):
 
 
 def db_add(chat_id, role, content):
+    content = (content or "")[:1200]
     now = int(time.time())
     if USE_PG:
         con = pg_conn()
@@ -373,7 +374,9 @@ CAPS_HINT = (
     "[NOTE] النص، [FACT] معلومة عن المستخدم، [REACT] إيموجي. "
     "لو طلب صورة أو تعديل على صورة، ارد بـ [DRAW] وبعده وصف انجليزي أمين لطلبه من غير زيادة. "
     "لو طلب تفكيره، ارد بـ [REMIND] والتاريخ والوقت بالشكل YYYY-MM-DD HH:MM ثم | ثم نص التذكير، واحسب الوقت من التاريخ اللي فوق. "
-    "لو قال معلومة واضحة عن نفسه (اسمه، دراسته، شغله، مكانه، مواعيده، اهتماماته) ارد بـ [FACT] وبعدها المعلومة بس. "
+    "لو بعتلك مادة أو قال اتعلم دي أو احفظ الملخص، لخص المادة في نقاط قصيرة ورد بالعلامة [LEARN] وبعدها الملخص بس. "
+    "لو الكلام فيه معلومة عن المستخدم (اسمه، دراسته، شغله، مكانه، مواعيده، اهتماماته، أي حاجة عنه)، "
+    "ضيف في آخر ردك سطر لوحده يبدأ بـ [FACT] وبعده المعلومة، وردك عادي في نفس الوقت. "
     "متسجلش أسئلة ولا كلام عام ولا هزار كـ FACT — لو مش معلومة حقيقية عن الشخص متستخدمش العلامة خالص. "
     "أسئلة الدوا والطب: استخدم نتايج البحث واذكر إن ده مش بديل عن الدكتور. "
     "لينكس وكالي: هات الأمر جاهز للنسخ واشرحه بالعربي في سطر تحته. "
@@ -1174,6 +1177,61 @@ def is_degenerate(reply, prev):
     return False
 
 
+
+def extract_document(data, filename, mime):
+    """بنطلع نص من الملفات: PDF و DOCX و XLSX و النصوص، والصور بنرجعها كصورة."""
+    import io
+    name = (filename or "").lower()
+    mime = (mime or "").lower()
+    if mime.startswith("image/") or name.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")):
+        return "image", ""
+    if mime == "application/pdf" or name.endswith(".pdf"):
+        try:
+            from pypdf import PdfReader
+            r = PdfReader(io.BytesIO(data))
+            out = []
+            for page in r.pages[:40]:
+                try:
+                    out.append(page.extract_text() or "")
+                except Exception:
+                    pass
+            return "text", "\n".join(out)[:30000]
+        except Exception as e:
+            print("[pdf] %s" % e)
+            return "text", ""
+    if name.endswith(".docx"):
+        try:
+            import docx
+            d = docx.Document(io.BytesIO(data))
+            parts = [p.text for p in d.paragraphs]
+            for t in d.tables:
+                for row in t.rows:
+                    parts.append(" | ".join(c.text for c in row.cells))
+            return "text", "\n".join(parts)[:30000]
+        except Exception as e:
+            print("[docx] %s" % e)
+            return "text", ""
+    if name.endswith((".xlsx", ".xlsm")):
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+            parts = []
+            for ws in wb.worksheets[:5]:
+                parts.append("### " + str(ws.title))
+                for row in ws.iter_rows(values_only=True):
+                    parts.append(" | ".join("" if c is None else str(c) for c in row))
+            return "text", "\n".join(parts)[:30000]
+        except Exception as e:
+            print("[xlsx] %s" % e)
+            return "text", ""
+    if mime.startswith("text/") or name.endswith((".txt", ".md", ".csv", ".json", ".py", ".log")):
+        try:
+            return "text", data.decode("utf-8", "replace")[:30000]
+        except Exception:
+            return "text", ""
+    return "other", ""
+
+
 def handle(cfg, message):
     chat_id = message["chat"]["id"]
     text = (message.get("text") or "").strip()
@@ -1277,6 +1335,13 @@ def handle(cfg, message):
                 print("[link] %s" % e)
 
     try:
+        learned = ex_rows(chat_id=chat_id, kind="learn", limit=8)
+        if learned:
+            blob = "\n---\n".join(r[3] for r in learned)
+            extra += "\n\nمواد اتعلمتها وحفظتها:\n" + blob[:5000]
+    except Exception as e:
+        print("[learn] %s" % e)
+    try:
         facts = ex_rows(chat_id=chat_id, kind="fact", limit=25)
         if facts:
             extra += "\n\nمعلومات عن المستخدم حفظتها قبل كده:\n" + "\n".join("- " + r[3] for r in facts)
@@ -1351,21 +1416,27 @@ def handle(cfg, message):
         except Exception as e:
             print("[remind-parse] %s" % e)
 
-    mfact = re.search(r"\[FACT\]\s*(.+)", reply, re.S)
-    if mfact:
-        txt = " ".join(mfact.group(1).split())[:300]
-        bad = ("؟" in txt or "?" in txt or len(txt) < 4 or txt.startswith(("ازاي", "إزاي", "ايه", "إيه", "ليه", "مين", "فين")))
-        if bad:
-            send(cfg, chat_id, "تمام.")
-            db_add(chat_id, "user", user_text)
-            db_add(chat_id, "assistant", "تمام")
-            return
+    mlearn = re.search(r"\[LEARN\]\s*(.+)", reply, re.S)
+    if mlearn:
+        txt = " ".join(mlearn.group(1).split())[:1500]
         if txt:
-            ex_add(chat_id, "fact", txt, 0)
+            ex_add(chat_id, "learn", txt, 0)
             db_add(chat_id, "user", user_text)
-            db_add(chat_id, "assistant", "تمام، حفظت المعلومة")
-            send(cfg, chat_id, "تمام، حفظتها.")
+            db_add(chat_id, "assistant", "اتعلمت المادة دي")
+            send(cfg, chat_id, "اتعلمتها. اسألني فيها في أي وقت.")
             return
+
+    for fm in re.findall(r"\[FACT\]\s*([^\n\[]+)", reply):
+        txt = " ".join(fm.split())[:300]
+        bad = ("؟" in txt or "?" in txt or len(txt) < 4 or
+               txt.startswith(("ازاي", "إزاي", "ايه", "إيه", "ليه", "مين", "فين")))
+        if not bad:
+            try:
+                ex_add(chat_id, "fact", txt, 0)
+                print("[fact] %s" % txt)
+            except Exception as e:
+                print("[fact] %s" % e)
+    reply = re.sub(r"\[FACT\][^\n\[]*", "", reply).strip()
 
     mnote = re.search(r"\[NOTE\]\s*(.+)", reply, re.S)
     if mnote:
