@@ -681,6 +681,116 @@ def image_prompt(cfg, text):
 
 
 
+
+NOMI = "https://nominatim.openstreetmap.org/search"
+MAPS = "https://www.google.com/maps/search/?api=1&query=%s,%s"
+
+POI_AR = {
+    "صيدلية": "pharmacy", "صيدليات": "pharmacy", "مطعم": "restaurant", "مطاعم": "restaurant",
+    "مستشفى": "hospital", "مستشفي": "hospital", "بنك": "bank", "كافيه": "cafe", "قهوة": "cafe",
+    "سوبر ماركت": "supermarket", "جيم": "gym", "مسجد": "mosque", "بنزين": "fuel",
+    "صراف": "atm", "اتم": "atm", "مخبز": "bakery", "حلاق": "hairdresser",
+}
+
+PLACE_TRIGGERS = ("فين", "عنوان", "مكان", "أقرب", "اقرب", "قريب من", "لاقي", "دور على")
+
+
+_NOMI_LOCK = threading.Lock()
+_NOMI_LAST = [0.0]
+
+
+def nomi(params):
+    import urllib.parse
+    params = dict(params)
+    params.setdefault("format", "json")
+    params.setdefault("accept-language", "ar")
+    url = NOMI + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"User-Agent": "FLASH/1.0 (telegram assistant)"})
+    with _NOMI_LOCK:
+        wait = 1.2 - (time.time() - _NOMI_LAST[0])
+        if wait > 0:
+            time.sleep(wait)
+        _NOMI_LAST[0] = time.time()
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read().decode("utf-8", "replace"))
+        except Exception as e:
+            print("[nomi] %s" % e)
+            return []
+
+
+def maps_link(lat, lon):
+    return MAPS % (lat, lon)
+
+
+
+AR_AREAS = ("القاهرة", "القاهره", "الجيزة", "الجيزه", "المعادي", "المعادى", "مدينة نصر",
+            "مدينه نصر", "مصر الجديدة", "المهندسين", "الزمالك", "شبرا", "حلوان", "6 أكتوبر",
+            "التجمع", "الرحاب", "مدينتي", "الشيخ زايد", "فيصل", "الدقي", "الدقى", "العجوزة")
+
+
+def poi_near(text, poi):
+    area = ""
+    for w in AR_AREAS:
+        if w in text:
+            area = w
+            break
+    center = (30.0444, 31.2357)
+    if area:
+        try:
+            hits = nomi({"q": area, "limit": 1, "countrycodes": "eg"})
+            if hits:
+                center = (float(hits[0]["lat"]), float(hits[0]["lon"]))
+        except Exception as e:
+            print("[place-area] %s" % e)
+    lat, lon = center
+    box = "%s,%s,%s,%s" % (lon - 0.05, lat + 0.05, lon + 0.05, lat - 0.05)
+    try:
+        hits = nomi({"q": poi, "limit": 6, "viewbox": box, "bounded": 1})
+    except Exception as e:
+        print("[place-poi] %s" % e)
+        return ""
+    if not hits:
+        return ""
+    lines = []
+    for h in hits[:4]:
+        lines.append("- %s\n  %s" % (h.get("display_name", "")[:110], maps_link(h["lat"], h["lon"])))
+    return "أماكن %s قريبة من %s:\n%s" % (poi, area or "القاهرة", "\n".join(lines))
+
+
+def place_line(text):
+    t = text
+    poi = None
+    for k, v in POI_AR.items():
+        if k in t:
+            poi = v
+            break
+    near = any(k in t for k in ("أقرب", "اقرب", "قريب من"))
+    if poi and near:
+        return poi_near(text, poi)
+    q = t
+    for w in PLACE_TRIGGERS + ("يا ", "لي ", "ليا ", "هو ", "هي ", "بتاع "):
+        q = q.replace(w, " ")
+    q = " ".join(q.split())
+    if len(q) < 3:
+        return ""
+    try:
+        hits = nomi({"q": q, "limit": 3, "countrycodes": "eg"})
+        if not hits:
+            hits = nomi({"q": q, "limit": 3})
+    except Exception as e:
+        print("[place] %s" % e)
+        return ""
+    if not hits:
+        if poi:
+            return poi_near(text, poi)
+        return ""
+    lines = []
+    for h in hits[:3]:
+        lines.append("- %s\n  %s" % (h.get("display_name", "")[:110], maps_link(h["lat"], h["lon"])))
+    return "أماكن لقيتها لـ \"%s\":\n%s" % (q, "\n".join(lines))
+
+
 YT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
          "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 
@@ -739,6 +849,13 @@ def live_context(text):
             out.append(weather_line())
     except Exception as e:
         print("[weather] %s" % e)
+    try:
+        if any(k in t for k in PLACE_TRIGGERS):
+            pl = place_line(text)
+            if pl:
+                out.append(pl)
+    except Exception as e:
+        print("[place] %s" % e)
     try:
         if any(k in t for k in YT_TRIGGERS):
             q = yt_query_from(text)
