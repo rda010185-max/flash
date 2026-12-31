@@ -1043,6 +1043,48 @@ def wiki_photo(query):
     return None, None
 
 
+
+OG_RE = re.compile(r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\']([^"\']+)', re.I)
+
+
+def web_photo(cfg, query):
+    """بندور في النت ونجيب أول صورة من نتيجة."""
+    key = (cfg.get("TAVILY_API_KEY") or "").strip()
+    if not key:
+        return None, None
+    try:
+        data = http_json("https://api.tavily.com/search",
+                         {"query": query[:200], "max_results": 3, "search_depth": "basic"},
+                         {"Authorization": "Bearer %s" % key}, timeout=45)
+    except Exception as e:
+        print("[webphoto] %s" % e)
+        return None, None
+    for r in (data.get("results") or [])[:3]:
+        url = r.get("url") or ""
+        if not url:
+            continue
+        try:
+            html = http_bytes(url, timeout=30).decode("utf-8", "replace")
+        except Exception as e:
+            print("[webphoto-get] %s" % e)
+            continue
+        m = OG_RE.search(html)
+        if not m:
+            continue
+        img_url = m.group(1)
+        if img_url.startswith("//"):
+            img_url = "https:" + img_url
+        if not img_url.startswith("http"):
+            continue
+        try:
+            data2 = http_bytes(img_url, timeout=45)
+            if len(data2) > 3000 and data2[:2] in (b"\xff\xd8", b"\x89P"):
+                return (r.get("title") or query), data2
+        except Exception as e:
+            print("[webphoto-img] %s" % e)
+    return None, None
+
+
 PHOTO_WORDS = ("صورة حقيقية", "صوره حقيقيه", "صورة حقيقيه", "صورة من النت", "صوره من النت", "صورة من نت")
 
 
@@ -1335,6 +1377,8 @@ def handle(cfg, message):
             q = q.replace(w, " ")
         q = " ".join(q.split())
         title, img = wiki_photo(q or text)
+        if not img:
+            title, img = web_photo(cfg, q or text)
         if img:
             tg_send_photo(cfg, chat_id, img, caption=title or "")
             db_add(chat_id, "user", text)
@@ -1490,6 +1534,8 @@ def handle(cfg, message):
     if mphoto:
         q = " ".join(mphoto.group(1).split())[:100]
         title, img = wiki_photo(q)
+        if not img:
+            title, img = web_photo(cfg, q)
         if img:
             tg_send_photo(cfg, chat_id, img, caption=title or "")
             db_add(chat_id, "user", user_text)
