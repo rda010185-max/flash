@@ -263,7 +263,9 @@ CAPS_HINT = (
     "متقولش إنك مش قادر تسمع أو تشوف أو تبعت صوت، لأنك قادر. "
     "واكتب من غير رموز ماركداون زي ** أو ## أو -، ولو عندك نقاط اكتبها بأرقام عادية في سطر جديد. "
     "وكمان بتقدر ترسم صور، وتقرا أي لينك يتبعتلك، وتعرف مواقيت الصلاة والجو وأسعار الدولار والدهب. "
-    "لو سألك عن حاجة ليها علاقة بدول، استخدم المعلومات الحية اللي جاية في البرومبت ومتقولش مش عارف."
+    "لو سألك عن حاجة ليها علاقة بدول، استخدم المعلومات الحية اللي جاية في البرومبت ومتقولش مش عارف. "
+    "ولو المستخدم طلب صورة، أو طلب تعديل على صورة رسمتها قبل كده (زي: واقعية أكتر، غير الخلفية، اعملها تاني)، "
+    "ارد بالعلامة [DRAW] وبعدها على طول وصف انجليزي دقيق للمشهد، ومتكتبش أي كلام تاني خالص معاها."
 )
 
 LANG_HINT = (
@@ -893,6 +895,9 @@ def yt_query_from(text):
 DRAW_WORDS = ("ارسم", "ارسملي", "ارسم لى", "اعمل صورة", "اعملي صورة", "صمم صورة", "ولد صورة", "generate image", "draw ")
 
 
+LAST_IMG = {}
+
+
 def wants_image(text):
     t = text.lower()
     return any(w in t for w in DRAW_WORDS)
@@ -1049,6 +1054,9 @@ def handle(cfg, message):
             except Exception as e:
                 print("[link] %s" % e)
 
+    last = LAST_IMG.get(str(chat_id))
+    if last:
+        extra += "\n\nآخر صورة رسمتها كانت بوصف: " + last[:400]
     sys_prompt = (cfg["SYSTEM_PROMPT"] + "\n\n" + VOICE_HINT + "\n" + LANG_HINT + "\n" + CAPS_HINT
                   + "\n\nمعلومات حية استخدمها في ردك لو المستخدم سأل عن حاجة ليها علاقة:\n" + extra
                   + "\n\nقاعدة مهمة: لو فيه نتايج بحث في النت فوق، اعتمد عليها قبل الخرايط وقبل أي حاجة انت فاكرها. "
@@ -1077,6 +1085,24 @@ def handle(cfg, message):
         messages = [{"role": "system", "content": sys_prompt}] + db_history(chat_id)
         reply = ask(cfg, messages)
         user_text = text
+
+    for marker in ("[DRAW]", "[صورة]"):
+        if marker in reply:
+            pr = reply.split(marker, 1)[1].strip()
+            pr = " ".join(pr.split())[:400]
+            if pr:
+                try:
+                    img = gen_image(cfg, pr)
+                    if tg_send_photo(cfg, chat_id, img, caption="اتفضل"):
+                        LAST_IMG[str(chat_id)] = pr
+                        db_add(chat_id, "user", user_text)
+                        db_add(chat_id, "assistant", "بعت صورة")
+                        return
+                except Exception as e:
+                    print("[img2] %s" % e)
+                send(cfg, chat_id, "مش عارف أطلع الصورة دلوقتي، جرب تاني بعد شوية.")
+                return
+            break
 
     voice_marked = "[VOICE]" in reply
     if voice_marked:
