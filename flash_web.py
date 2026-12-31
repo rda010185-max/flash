@@ -889,11 +889,13 @@ def live_context(cfg, text):
             out.append(weather_line())
     except Exception as e:
         print("[weather] %s" % e)
+    searched = False
     try:
         if needs_search(text):
             w = web_search(cfg, text)
             if w:
                 out.append(w)
+                searched = True
     except Exception as e:
         print("[search] %s" % e)
     try:
@@ -901,8 +903,10 @@ def live_context(cfg, text):
             pl = place_line(text)
             if pl:
                 out.append(pl)
-            else:
+            elif not searched:
                 out.append("بحثت في الخرايط عن المكان ده وملقتش نتايج. قول للمستخدم إنك مش لاقيه ومتألفش اسم حي أو عنوان.")
+            else:
+                out.append("الخرايط مفيهاش المكان ده، بس فيه نتايج بحث في النت فوق — استخدمها هي.")
     except Exception as e:
         print("[place] %s" % e)
     try:
@@ -1024,7 +1028,8 @@ def handle(cfg, message):
 
     sys_prompt = (cfg["SYSTEM_PROMPT"] + "\n\n" + VOICE_HINT + "\n" + LANG_HINT + "\n" + CAPS_HINT
                   + "\n\nمعلومات حية استخدمها في ردك لو المستخدم سأل عن حاجة ليها علاقة:\n" + extra
-                  + "\n\nقاعدة مهمة: متألفش أسماء أماكن أو عناوين أو أرقام أو تفاصيل. لو المعلومة مش موجودة فوق، قول إنك مش متأكد أو مش لاقيها.")
+                  + "\n\nقاعدة مهمة: لو فيه نتايج بحث في النت فوق، اعتمد عليها قبل الخرايط وقبل أي حاجة انت فاكرها. "
+                  + "ومتألفش أسماء أماكن أو عناوين أو أرقام أو تفاصيل. لو المعلومة مش موجودة فوق، قول إنك مش متأكد أو مش لاقيها.")
 
     if photo:
         try:
