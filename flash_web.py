@@ -1025,7 +1025,7 @@ def handle(cfg, message):
             data = gen_image(cfg, pr)
             if tg_send_photo(cfg, chat_id, data, caption="اتفضل"):
                 db_add(chat_id, "user", text)
-                db_add(chat_id, "assistant", "[صورة] " + pr)
+                db_add(chat_id, "assistant", "بعت صورة")
                 return
             send(cfg, chat_id, "مش عارف أطلع الصورة دلوقتي، جرب تاني بعد شوية.")
             return
