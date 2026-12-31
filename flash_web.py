@@ -71,7 +71,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_MODELS", "NVIDIA_API_KEY", "NVIDIA_BASE", "NVIDIA_MODELS", "ZAI_API_KEY", "ZAI_BASE", "ZAI_MODELS", "CLOD_API_KEY", "CLOD_BASE", "CLOD_MODELS"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS", "CF_ACCOUNT_ID", "CF_API_TOKEN", "CF_MODELS", "NVIDIA_API_KEY", "NVIDIA_BASE", "NVIDIA_MODELS", "ZAI_API_KEY", "ZAI_BASE", "ZAI_MODELS", "CLOD_API_KEY", "CLOD_BASE", "CLOD_MODELS", "TAVILY_API_KEY"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -682,6 +682,46 @@ def image_prompt(cfg, text):
 
 
 
+
+SEARCH_WORDS = ("ايه", "إيه", "مين", "امتى", "إمتى", "فين", "ليه", "كام", "هل ", "ازاي",
+                "إزاي", "أخبار", "اخبار", "آخر", "اخر ", "جديد", "نتيجة", "نتيجه", "متى",
+                "لماذا", "كيف", "ابحث", "دور على", "قولي عن", "عايز اعرف", "عايز أعرف",
+                "معلومات عن", "what", "who", "when", "where", "why", "how", "news")
+
+
+def needs_search(text):
+    t = text.strip()
+    if len(t) < 6:
+        return False
+    if "?" in t or "؟" in t:
+        return True
+    return any(w in t for w in SEARCH_WORDS)
+
+
+def web_search(cfg, query, n=4):
+    key = (cfg.get("TAVILY_API_KEY") or "").strip()
+    if not key:
+        return ""
+    try:
+        data = http_json("https://api.tavily.com/search",
+                         {"query": query[:380], "max_results": n, "search_depth": "basic"},
+                         {"Authorization": "Bearer %s" % key}, timeout=45)
+    except Exception as e:
+        print("[search] %s" % e)
+        return ""
+    out = []
+    for r in (data.get("results") or [])[:n]:
+        title = (r.get("title") or "").strip()
+        snip = (r.get("content") or "").strip().replace("\n", " ")
+        if title and snip.startswith(title[:40]):
+            snip = snip[len(title):].strip()
+        snip = " ".join(snip.split())[:260]
+        out.append("- %s\n  %s\n  %s" % (title[:120], snip, r.get("url", "")))
+    if not out:
+        return ""
+    return "نتايج بحث في النت عن \"%s\":\n%s" % (query[:80], "\n".join(out))
+
+
 NOMI = "https://nominatim.openstreetmap.org/search"
 MAPS = "https://www.google.com/maps/search/?api=1&query=%s,%s"
 
@@ -835,7 +875,7 @@ def wants_image(text):
     return any(w in t for w in DRAW_WORDS)
 
 
-def live_context(text):
+def live_context(cfg, text):
     """بنجهز معلومات حية حسب اللي المستخدم بيسأل عنه."""
     out = [time_line()]
     t = text.lower()
@@ -850,10 +890,19 @@ def live_context(text):
     except Exception as e:
         print("[weather] %s" % e)
     try:
+        if needs_search(text):
+            w = web_search(cfg, text)
+            if w:
+                out.append(w)
+    except Exception as e:
+        print("[search] %s" % e)
+    try:
         if any(k in t for k in PLACE_TRIGGERS):
             pl = place_line(text)
             if pl:
                 out.append(pl)
+            else:
+                out.append("بحثت في الخرايط عن المكان ده وملقتش نتايج. قول للمستخدم إنك مش لاقيه ومتألفش اسم حي أو عنوان.")
     except Exception as e:
         print("[place] %s" % e)
     try:
@@ -960,7 +1009,7 @@ def handle(cfg, message):
 
     extra = ""
     try:
-        extra = live_context(text) if text else time_line()
+        extra = live_context(cfg, text) if text else time_line()
     except Exception as e:
         print("[live] %s" % e)
     if text:
@@ -974,7 +1023,8 @@ def handle(cfg, message):
                 print("[link] %s" % e)
 
     sys_prompt = (cfg["SYSTEM_PROMPT"] + "\n\n" + VOICE_HINT + "\n" + LANG_HINT + "\n" + CAPS_HINT
-                  + "\n\nمعلومات حية استخدمها في ردك لو المستخدم سأل عن حاجة ليها علاقة:\n" + extra)
+                  + "\n\nمعلومات حية استخدمها في ردك لو المستخدم سأل عن حاجة ليها علاقة:\n" + extra
+                  + "\n\nقاعدة مهمة: متألفش أسماء أماكن أو عناوين أو أرقام أو تفاصيل. لو المعلومة مش موجودة فوق، قول إنك مش متأكد أو مش لاقيها.")
 
     if photo:
         try:
