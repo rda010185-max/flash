@@ -123,6 +123,12 @@ def db_init(url):
                 "role TEXT NOT NULL, content TEXT NOT NULL, ts BIGINT NOT NULL)"
             )
             cur.execute("CREATE INDEX IF NOT EXISTS messages_chat_idx ON messages (chat_id, id)")
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS extras ("
+                "id BIGSERIAL PRIMARY KEY, chat_id BIGINT NOT NULL,"
+                "kind TEXT NOT NULL, content TEXT NOT NULL, due_at BIGINT DEFAULT 0,"
+                "done INTEGER DEFAULT 0, ts BIGINT NOT NULL)"
+            )
             con.commit()
         finally:
             con.close()
@@ -133,6 +139,12 @@ def db_init(url):
         "CREATE TABLE IF NOT EXISTS messages ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,"
         "role TEXT NOT NULL, content TEXT NOT NULL, ts INTEGER NOT NULL)"
+    )
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS extras ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,"
+        "kind TEXT NOT NULL, content TEXT NOT NULL, due_at INTEGER DEFAULT 0,"
+        "done INTEGER DEFAULT 0, ts INTEGER NOT NULL)"
     )
     con.commit()
     print("[db] SQLite")
@@ -159,6 +171,86 @@ def db_add(chat_id, role, content):
         con.commit()
     finally:
         con.close()
+
+
+
+def ex_add(chat_id, kind, content, due_at=0):
+    now = int(time.time())
+    if USE_PG:
+        con = pg_conn()
+        try:
+            cur = con.cursor()
+            cur.execute("INSERT INTO extras (chat_id, kind, content, due_at, done, ts) VALUES (%s,%s,%s,%s,0,%s)",
+                        (chat_id, kind, content, due_at, now))
+            con.commit()
+        finally:
+            con.close()
+        return
+    con = sqlite3.connect(DB_FILE)
+    try:
+        con.execute("INSERT INTO extras (chat_id, kind, content, due_at, done, ts) VALUES (?,?,?,?,0,?)",
+                    (chat_id, kind, content, due_at, now))
+        con.commit()
+    finally:
+        con.close()
+
+
+def ex_rows(chat_id=None, kind=None, due_before=None, limit=20):
+    q = "SELECT id, chat_id, kind, content, due_at FROM extras WHERE done=0"
+    args = []
+    if chat_id is not None:
+        q += " AND chat_id=%s" if USE_PG else " AND chat_id=?"
+        args.append(chat_id)
+    if kind:
+        q += " AND kind=%s" if USE_PG else " AND kind=?"
+        args.append(kind)
+    if due_before is not None:
+        q += " AND due_at>0 AND due_at<=%s" if USE_PG else " AND due_at>0 AND due_at<=?"
+        args.append(due_before)
+    q += " ORDER BY due_at, id LIMIT %s" % int(limit)
+    if USE_PG:
+        con = pg_conn()
+        try:
+            cur = con.cursor()
+            cur.execute(q, tuple(args))
+            return cur.fetchall()
+        finally:
+            con.close()
+    con = sqlite3.connect(DB_FILE)
+    try:
+        return con.execute(q, tuple(args)).fetchall()
+    finally:
+        con.close()
+
+
+def ex_done(row_id):
+    if USE_PG:
+        con = pg_conn()
+        try:
+            cur = con.cursor()
+            cur.execute("UPDATE extras SET done=1 WHERE id=%s", (row_id,))
+            con.commit()
+        finally:
+            con.close()
+        return
+    con = sqlite3.connect(DB_FILE)
+    try:
+        con.execute("UPDATE extras SET done=1 WHERE id=?", (row_id,))
+        con.commit()
+    finally:
+        con.close()
+
+
+def ex_setting_get(key):
+    rows = ex_rows(kind=key, limit=1)
+    return rows[0][3] if rows else ""
+
+
+def ex_setting_set(chat_id, key, value):
+    old = ex_rows(chat_id=chat_id, kind=key, limit=1)
+    for r in old:
+        ex_done(r[0])
+    ex_add(chat_id, key, value, 0)
 
 
 def db_history(chat_id, limit=HISTORY_LIMIT):
@@ -267,7 +359,10 @@ CAPS_HINT = (
     "ولو المستخدم طلب صورة، أو طلب تعديل على صورة رسمتها قبل كده (زي: واقعية أكتر، غير الخلفية، اعملها تاني)، "
     "ارد بالعلامة [DRAW] وبعدها على طول وصف انجليزي دقيق للمشهد، ومتكتبش أي كلام تاني خالص معاها. "
     "الوصف لازم يكون ترجمة أمينة لطلب المستخدم: متزودش حاجة هو مطلبهاش، ومتحطش سجاير ولا خمور ولا كلام مكتوب إلا لو هو قال كده. "
-    "لو قال بيشرب عصير، يبقى عصير مش سيجارة."
+    "لو قال بيشرب عصير، يبقى عصير مش سيجارة. "
+    "ولو طلب منك تفكّره بحاجة، ارد بالعلامة [REMIND] وبعدها التاريخ والوقت بالشكل ده بالظبط: "
+    "YYYY-MM-DD HH:MM ثم | ثم نص التذكير، ومتكتبش أي كلام تاني. احسب الوقت من التاريخ والوقت اللي فوق. "
+    "ولو طلب منك تحفظ حاجة، ارد بالعلامة [NOTE] وبعدها النص بس، من غير أي كلام تاني."
 )
 
 LANG_HINT = (
@@ -905,7 +1000,7 @@ def wants_image(text):
     return any(w in t for w in DRAW_WORDS)
 
 
-def live_context(cfg, text):
+def live_context(cfg, text, chat_id=None):
     """بنجهز معلومات حية حسب اللي المستخدم بيسأل عنه."""
     out = [time_line()]
     t = text.lower()
@@ -940,6 +1035,18 @@ def live_context(cfg, text):
     except Exception as e:
         print("[place] %s" % e)
     try:
+        if chat_id and any(k in t for k in ("فكرني", "فاكر", "تذكير", "منبه", "محفوظ", "حفظت", "ملاحظات", "افتكر")):
+            notes = ex_rows(chat_id=chat_id, kind="note", limit=15)
+            if notes:
+                out.append("الحاجات المحفوظة عندك:\n" + "\n".join("- " + r[3] for r in notes))
+            rems = ex_rows(chat_id=chat_id, kind="reminder", limit=10)
+            if rems:
+                off = int(now_local().utcoffset().total_seconds())
+                lines = ["- %s الساعة %s" % (r[3], time.strftime("%Y-%m-%d %H:%M", time.localtime(r[4] + off))) for r in rems]
+                out.append("التذكيرات القادمة:\n" + "\n".join(lines))
+    except Exception as e:
+        print("[notes] %s" % e)
+    try:
         if any(k in t for k in YT_TRIGGERS):
             q = yt_query_from(text)
             y = yt_search(q)
@@ -956,6 +1063,74 @@ def live_context(cfg, text):
         print("[money] %s" % e)
     return "\n".join(out)
 
+
+
+
+def recent_chats(limit=20):
+    q = "SELECT DISTINCT chat_id FROM messages ORDER BY chat_id"
+    if USE_PG:
+        con = pg_conn()
+        try:
+            cur = con.cursor()
+            cur.execute("SELECT chat_id, max(ts) AS m FROM messages GROUP BY chat_id ORDER BY m DESC LIMIT %s" % int(limit))
+            return [r[0] for r in cur.fetchall()]
+        finally:
+            con.close()
+    con = sqlite3.connect(DB_FILE)
+    try:
+        rows = con.execute("SELECT chat_id, max(ts) AS m FROM messages GROUP BY chat_id ORDER BY m DESC LIMIT ?",
+                           (int(limit),)).fetchall()
+        return [r[0] for r in rows]
+    finally:
+        con.close()
+
+
+def morning_digest(cfg):
+    parts = ["صباح الخير ☀️", time_line()]
+    try:
+        parts.append(prayer_line())
+    except Exception as e:
+        print("[digest-prayer] %s" % e)
+    try:
+        parts.append(weather_line())
+    except Exception as e:
+        print("[digest-weather] %s" % e)
+    try:
+        w = web_search(cfg, "أهم أخبار مصر النهاردة", n=2)
+        if w:
+            parts.append(w)
+    except Exception as e:
+        print("[digest-news] %s" % e)
+    return "\n\n".join(parts)
+
+
+def reminder_loop(cfg):
+    last_digest = [""]
+    while True:
+        try:
+            now = int(time.time())
+            for row in ex_rows(due_before=now, limit=20):
+                rid, chat_id, kind, content, due_at = row
+                try:
+                    send(cfg, chat_id, "⏰ تذكير: " + content)
+                except Exception as e:
+                    print("[remind-send] %s" % e)
+                ex_done(rid)
+        except Exception as e:
+            print("[remind] %s" % e)
+        try:
+            d = now_local()
+            day = d.strftime("%Y-%m-%d")
+            if d.hour == 8 and d.minute < 6 and last_digest[0] != day:
+                last_digest[0] = day
+                for chat_id in recent_chats():
+                    try:
+                        send(cfg, chat_id, morning_digest(cfg))
+                    except Exception as e:
+                        print("[digest-send] %s" % e)
+        except Exception as e:
+            print("[digest] %s" % e)
+        time.sleep(20)
 
 
 def handle(cfg, message):
@@ -1043,7 +1218,7 @@ def handle(cfg, message):
 
     extra = ""
     try:
-        extra = live_context(cfg, text) if text else time_line()
+        extra = live_context(cfg, text, chat_id) if text else time_line()
     except Exception as e:
         print("[live] %s" % e)
     if text:
@@ -1087,6 +1262,33 @@ def handle(cfg, message):
         messages = [{"role": "system", "content": sys_prompt}] + db_history(chat_id)
         reply = ask(cfg, messages)
         user_text = text
+
+    mrem = re.search(r"\[REMIND\]\s*(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})[^|]*\|\s*(.+)", reply, re.S)
+    if mrem:
+        when_s = "%s %s" % (mrem.group(1), mrem.group(2))
+        txt = mrem.group(3).strip()[:300]
+        try:
+            due = int(time.mktime(time.strptime(when_s, "%Y-%m-%d %H:%M")))
+            due -= int(now_local().utcoffset().total_seconds())
+            if due > time.time() - 120:
+                ex_add(chat_id, "reminder", txt, due)
+                when_h = time.strftime("%H:%M", time.localtime(due + int(now_local().utcoffset().total_seconds())))
+                send(cfg, chat_id, "تمام، هفكرك الساعة %s." % when_h)
+                db_add(chat_id, "user", user_text)
+                db_add(chat_id, "assistant", "ظبطت تذكير")
+                return
+        except Exception as e:
+            print("[remind-parse] %s" % e)
+
+    mnote = re.search(r"\[NOTE\]\s*(.+)", reply, re.S)
+    if mnote:
+        txt = " ".join(mnote.group(1).split())[:500]
+        if txt:
+            ex_add(chat_id, "note", txt, 0)
+            send(cfg, chat_id, "حفظت.")
+            db_add(chat_id, "user", user_text)
+            db_add(chat_id, "assistant", "حفظت الحاجة")
+            return
 
     for marker in ("[DRAW]", "[صورة]"):
         if marker in reply:
@@ -1174,6 +1376,7 @@ def main():
         print("[db] فشل الاتصال بقاعدة البيانات: %s" % e)
         return 1
     Handler.cfg = cfg
+    threading.Thread(target=reminder_loop, args=(cfg,), daemon=True).start()
 
     host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "")
     if host:
