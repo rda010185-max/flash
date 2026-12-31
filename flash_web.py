@@ -633,7 +633,30 @@ def read_link(url):
         return ""
 
 
-def gen_image(prompt):
+def cf_image(cfg, prompt):
+    acct = (cfg.get("CF_ACCOUNT_ID") or "").strip()
+    tok = (cfg.get("CF_API_TOKEN") or "").strip()
+    if not acct or not tok:
+        return None
+    url = ("https://api.cloudflare.com/client/v4/accounts/%s/ai/run/"
+           "@cf/black-forest-labs/flux-1-schnell" % acct)
+    try:
+        data = http_json(url, {"prompt": prompt[:600], "steps": 6},
+                         {"Authorization": "Bearer %s" % tok}, timeout=120)
+        if not data.get("success"):
+            print("[cfimg] %s" % json.dumps(data)[:200])
+            return None
+        b64 = (data.get("result") or {}).get("image")
+        return base64.b64decode(b64) if b64 else None
+    except Exception as e:
+        print("[cfimg] %s" % e)
+        return None
+
+
+def gen_image(cfg, prompt):
+    img = cf_image(cfg, prompt)
+    if img:
+        return img
     import urllib.parse
     q = urllib.parse.quote(prompt[:400])
     return http_bytes("https://image.pollinations.ai/prompt/%s?width=1024&height=1024&nologo=true" % q, timeout=120)
@@ -670,7 +693,7 @@ def tg_send_photo(cfg, chat_id, data, caption=""):
 def image_prompt(cfg, text):
     try:
         r = ask(cfg, [
-            {"role": "system", "content": "Convert the request into a short vivid English image prompt. Output only the prompt, no quotes, no explanation."},
+            {"role": "system", "content": "You write prompts for a text-to-image model. Turn the request into 1-2 sentences in English describing the exact scene: subject, what it is doing, setting, lighting, style. Be concrete about the action so the model does not merge things (if a cat drinks tea, say the cat sits next to a cup and sips from it). No text in the image. Output only the prompt."},
             {"role": "user", "content": text},
         ])
         r = (r or "").strip().strip('"').replace("\n", " ")
@@ -999,7 +1022,7 @@ def handle(cfg, message):
         try:
             pr = image_prompt(cfg, text)
             print("[img] %s" % pr)
-            data = gen_image(pr)
+            data = gen_image(cfg, pr)
             if tg_send_photo(cfg, chat_id, data, caption="اتفضل"):
                 db_add(chat_id, "user", text)
                 db_add(chat_id, "assistant", "[صورة] " + pr)
