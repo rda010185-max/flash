@@ -308,6 +308,13 @@ def tg(cfg, method, payload, timeout=70):
     return None
 
 
+
+def tg_react(cfg, chat_id, message_id, emoji):
+    payload = {"chat_id": chat_id, "message_id": message_id,
+               "reaction": json.dumps([{"type": "emoji", "emoji": emoji}], ensure_ascii=False)}
+    return tg(cfg, "setMessageReaction", payload)
+
+
 def send(cfg, chat_id, text):
     text = text or "(فاضي)"
     for i in range(0, len(text), TG_LIMIT):
@@ -363,6 +370,9 @@ CAPS_HINT = (
     "ولو طلب منك تفكّره بحاجة، ارد بالعلامة [REMIND] وبعدها التاريخ والوقت بالشكل ده بالظبط: "
     "YYYY-MM-DD HH:MM ثم | ثم نص التذكير، ومتكتبش أي كلام تاني. احسب الوقت من التاريخ والوقت اللي فوق. "
     "ولو طلب منك تحفظ حاجة، ارد بالعلامة [NOTE] وبعدها النص بس، من غير أي كلام تاني. "
+    "ولو حسّيت إن الرد مش محتاج كلام كتير (زي لما يقول تمام، شكراً، أو يبعت حاجة بسيطة)، ابدأ ردك بالعلامة [REACT] وبعدها إيموجي واحد مناسب وبعدها سطر جديد وبعده كلامك. "
+    "ولو السؤال طبي أو عن دوا أو جرعة أو أعراض، ابحث في النت الأول واذكر آخر الرد إن ده مش بديل عن الدكتور. "
+    "ولو سألك عن لينكس أو كالي لينكس أو أوامر التيرمنال، رد بأوامر دقيقة جاهزة للنسخ، واشرح كل أمر بالعربي في سطر تحته. "
     "ولو قال معلومة عن نفسه (اسمه، دراسته، مواده، شغله، بيسكن فين، مواعيده، اهتماماته)، "
     "ارد بالعلامة [FACT] وبعدها المعلومة بس في سطر قصير، من غير أي كلام تاني."
 )
@@ -810,7 +820,9 @@ def image_prompt(cfg, text):
 SEARCH_WORDS = ("ايه", "إيه", "مين", "امتى", "إمتى", "فين", "ليه", "كام", "هل ", "ازاي",
                 "إزاي", "أخبار", "اخبار", "آخر", "اخر ", "جديد", "نتيجة", "نتيجه", "متى",
                 "لماذا", "كيف", "ابحث", "دور على", "قولي عن", "عايز اعرف", "عايز أعرف",
-                "معلومات عن", "what", "who", "when", "where", "why", "how", "news")
+                "معلومات عن", "what", "who", "when", "where", "why", "how", "news",
+                "دوا", "دواء", "جرعة", "جرعه", "أعراض", "اعراض", "علاج", "مرض", "تحليل",
+                "سعر", "اسعار", "أسعار", "كام", "مباراة", "نتيجه", "درجة")
 
 
 def needs_search(text):
@@ -1282,6 +1294,14 @@ def handle(cfg, message):
         reply = ask(cfg, messages)
         user_text = text
 
+    mreact = re.match(r"\s*\[REACT\]\s*(\S+)", reply)
+    if mreact:
+        try:
+            tg_react(cfg, chat_id, message.get("message_id"), mreact.group(1))
+        except Exception as e:
+            print("[react] %s" % e)
+        reply = reply[mreact.end():].strip()
+
     mrem = re.search(r"\[REMIND\]\s*(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})[^|]*\|\s*(.+)", reply, re.S)
     if mrem:
         when_s = "%s %s" % (mrem.group(1), mrem.group(2))
@@ -1335,6 +1355,10 @@ def handle(cfg, message):
                 send(cfg, chat_id, "مش عارف أطلع الصورة دلوقتي، جرب تاني بعد شوية.")
                 return
             break
+
+    if not reply.strip():
+        db_add(chat_id, "assistant", "(رديت بإيموجي)")
+        return
 
     voice_marked = "[VOICE]" in reply
     if voice_marked:
