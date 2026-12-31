@@ -373,6 +373,7 @@ CAPS_HINT = (
     "علامات لازم تستخدمها بالظبط: [DRAW] وصف انجليزي، [REMIND] التاريخ والوقت ثم | ثم النص، "
     "[NOTE] النص، [FACT] معلومة عن المستخدم، [REACT] إيموجي. "
     "لو طلب صورة أو تعديل على صورة، ارد بـ [DRAW] وبعده وصف انجليزي أمين لطلبه من غير زيادة. "
+    "لو طلب صورة حقيقية أو صورة من النت لشخص أو مكان، ارد بـ [PHOTO] وبعده اسم الحاجة بس. "
     "لو طلب تفكيره، ارد بـ [REMIND] والتاريخ والوقت بالشكل YYYY-MM-DD HH:MM ثم | ثم نص التذكير، واحسب الوقت من التاريخ اللي فوق. "
     "لو بعتلك مادة أو قال اتعلم دي أو احفظ الملخص، لخص المادة في نقاط قصيرة ورد بالعلامة [LEARN] وبعدها الملخص بس. "
     "لو الكلام فيه معلومة عن المستخدم (اسمه، دراسته، شغله، مكانه، مواعيده، اهتماماته، أي حاجة عنه)، "
@@ -1020,6 +1021,31 @@ DRAW_WORDS = ("ارسم", "ارسملي", "ارسم لى", "اعمل صورة", 
 LAST_IMG = {}
 
 
+
+def wiki_photo(query):
+    """بنجيب صورة حقيقية من ويكيبيديا."""
+    import urllib.parse
+    for lang in ("ar", "en"):
+        try:
+            url = ("https://%s.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=%s&gsrlimit=1"
+                   "&prop=pageimages&piprop=thumbnail|original&pithumbsize=1280&format=json&redirects=1"
+                   % (lang, urllib.parse.quote(query[:120])))
+            req = urllib.request.Request(url, headers={"User-Agent": "FLASH/1.0"})
+            d = json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace"))
+            for p in ((d.get("query") or {}).get("pages") or {}).values():
+                src = ((p.get("thumbnail") or {}).get("source") or (p.get("original") or {}).get("source"))
+                if src:
+                    data = http_bytes(src, timeout=60)
+                    if len(data) > 2000:
+                        return (p.get("title") or query), data
+        except Exception as e:
+            print("[wiki] %s" % e)
+    return None, None
+
+
+PHOTO_WORDS = ("صورة حقيقية", "صوره حقيقيه", "صورة حقيقيه", "صورة من النت", "صوره من النت", "صورة من نت")
+
+
 def wants_image(text):
     t = text.lower()
     return any(w in t for w in DRAW_WORDS)
@@ -1303,6 +1329,18 @@ def handle(cfg, message):
 
     tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
 
+    if text and not photo and any(k in text for k in PHOTO_WORDS):
+        q = text
+        for w in PHOTO_WORDS + ("هات", "جيب", "اعمل", "عايز", "لي", "ليا", "من", "على"):
+            q = q.replace(w, " ")
+        q = " ".join(q.split())
+        title, img = wiki_photo(q or text)
+        if img:
+            tg_send_photo(cfg, chat_id, img, caption=title or "")
+            db_add(chat_id, "user", text)
+            db_add(chat_id, "assistant", "بعت صورة")
+            return
+
     if text and not photo and wants_image(text):
         try:
             pr = image_prompt(cfg, text)
@@ -1447,6 +1485,20 @@ def handle(cfg, message):
             db_add(chat_id, "user", user_text)
             db_add(chat_id, "assistant", "حفظت الحاجة")
             return
+
+    mphoto = re.search(r"\[PHOTO\]\s*(.+)", reply, re.S)
+    if mphoto:
+        q = " ".join(mphoto.group(1).split())[:100]
+        title, img = wiki_photo(q)
+        if img:
+            tg_send_photo(cfg, chat_id, img, caption=title or "")
+            db_add(chat_id, "user", user_text)
+            db_add(chat_id, "assistant", "بعت صورة")
+            return
+        send(cfg, chat_id, "مش لاقي صورة حقيقية للحاجة دي، أقدر أرسمها لو تحب.")
+        db_add(chat_id, "user", user_text)
+        db_add(chat_id, "assistant", "مفيش صورة حقيقية")
+        return
 
     for marker in ("[DRAW]", "[صورة]"):
         if marker in reply:
