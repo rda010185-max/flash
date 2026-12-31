@@ -1126,6 +1126,11 @@ def photo_candidates(query):
             continue
         seen.add(u)
         out.append((t, u))
+    words = [w.lower() for w in query.split() if len(w) > 3]
+    if words:
+        strict = [(t, u) for (t, u) in out if any(w in (t or "").lower() for w in words)]
+        if strict:
+            return sorted(strict, key=lambda x: len(x[0] or ""))
     return out
 
 
