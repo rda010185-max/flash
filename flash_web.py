@@ -362,7 +362,9 @@ CAPS_HINT = (
     "لو قال بيشرب عصير، يبقى عصير مش سيجارة. "
     "ولو طلب منك تفكّره بحاجة، ارد بالعلامة [REMIND] وبعدها التاريخ والوقت بالشكل ده بالظبط: "
     "YYYY-MM-DD HH:MM ثم | ثم نص التذكير، ومتكتبش أي كلام تاني. احسب الوقت من التاريخ والوقت اللي فوق. "
-    "ولو طلب منك تحفظ حاجة، ارد بالعلامة [NOTE] وبعدها النص بس، من غير أي كلام تاني."
+    "ولو طلب منك تحفظ حاجة، ارد بالعلامة [NOTE] وبعدها النص بس، من غير أي كلام تاني. "
+    "ولو قال معلومة عن نفسه (اسمه، دراسته، مواده، شغله، بيسكن فين، مواعيده، اهتماماته)، "
+    "ارد بالعلامة [FACT] وبعدها المعلومة بس في سطر قصير، من غير أي كلام تاني."
 )
 
 LANG_HINT = (
@@ -1242,6 +1244,12 @@ def handle(cfg, message):
             except Exception as e:
                 print("[link] %s" % e)
 
+    try:
+        facts = ex_rows(chat_id=chat_id, kind="fact", limit=25)
+        if facts:
+            extra += "\n\nمعلومات عن المستخدم حفظتها قبل كده:\n" + "\n".join("- " + r[3] for r in facts)
+    except Exception as e:
+        print("[facts] %s" % e)
     last = LAST_IMG.get(str(chat_id))
     if last:
         extra += "\n\nآخر صورة رسمتها كانت بوصف: " + last[:400]
@@ -1289,6 +1297,16 @@ def handle(cfg, message):
                 return
         except Exception as e:
             print("[remind-parse] %s" % e)
+
+    mfact = re.search(r"\[FACT\]\s*(.+)", reply, re.S)
+    if mfact:
+        txt = " ".join(mfact.group(1).split())[:300]
+        if txt:
+            ex_add(chat_id, "fact", txt, 0)
+            db_add(chat_id, "user", user_text)
+            db_add(chat_id, "assistant", "تمام، حفظت المعلومة")
+            send(cfg, chat_id, "تمام، حفظتها.")
+            return
 
     mnote = re.search(r"\[NOTE\]\s*(.+)", reply, re.S)
     if mnote:
