@@ -373,7 +373,8 @@ CAPS_HINT = (
     "[NOTE] النص، [FACT] معلومة عن المستخدم، [REACT] إيموجي. "
     "لو طلب صورة أو تعديل على صورة، ارد بـ [DRAW] وبعده وصف انجليزي أمين لطلبه من غير زيادة. "
     "لو طلب تفكيره، ارد بـ [REMIND] والتاريخ والوقت بالشكل YYYY-MM-DD HH:MM ثم | ثم نص التذكير، واحسب الوقت من التاريخ اللي فوق. "
-    "لو قال معلومة عن نفسه، ارد بـ [FACT] وبعدها المعلومة بس. "
+    "لو قال معلومة واضحة عن نفسه (اسمه، دراسته، شغله، مكانه، مواعيده، اهتماماته) ارد بـ [FACT] وبعدها المعلومة بس. "
+    "متسجلش أسئلة ولا كلام عام ولا هزار كـ FACT — لو مش معلومة حقيقية عن الشخص متستخدمش العلامة خالص. "
     "أسئلة الدوا والطب: استخدم نتايج البحث واذكر إن ده مش بديل عن الدكتور. "
     "لينكس وكالي: هات الأمر جاهز للنسخ واشرحه بالعربي في سطر تحته. "
     "لو سألك عن أمن سيبراني أو ثغرات أو اختبار اختراق: رد بتفاصيل تقنية دقيقة، "
@@ -519,8 +520,14 @@ def send_voice(cfg, chat_id, text):
 # ---------- الموديل ----------
 
 def ask(cfg, messages, skip=0):
-    """بنجرب Groq الأول (حصته لوحده)، وبعدها OpenRouter."""
+    """بنجرب الموديلات بالترتيب: NVIDIA الأول (الأذكى)، وبعده الباقي."""
     attempts = []
+    nv_key = (cfg.get("NVIDIA_API_KEY") or "").strip()
+    if nv_key:
+        nv_url = (cfg.get("NVIDIA_BASE") or "https://integrate.api.nvidia.com/v1").rstrip("/") + "/chat/completions"
+        for m in (cfg.get("NVIDIA_MODELS") or "").split(","):
+            if m.strip():
+                attempts.append((nv_url, m.strip(), nv_key))
     groq_key = (cfg.get("GROQ_API_KEY") or "").strip()
     if groq_key:
         for m in (cfg.get("GROQ_MODELS") or "").split(","):
@@ -534,12 +541,6 @@ def ask(cfg, messages, skip=0):
         for m in (cfg.get("CF_MODELS") or "").split(","):
             if m.strip():
                 attempts.append((cf_url, m.strip(), cf_token))
-    nv_key = (cfg.get("NVIDIA_API_KEY") or "").strip()
-    if nv_key:
-        nv_url = (cfg.get("NVIDIA_BASE") or "https://integrate.api.nvidia.com/v1").rstrip("/") + "/chat/completions"
-        for m in (cfg.get("NVIDIA_MODELS") or "").split(","):
-            if m.strip():
-                attempts.append((nv_url, m.strip(), nv_key))
     clod_key = (cfg.get("CLOD_API_KEY") or "").strip()
     if clod_key:
         clod_url = (cfg.get("CLOD_BASE") or "https://api.clod.io/v1").rstrip("/") + "/chat/completions"
@@ -1353,6 +1354,12 @@ def handle(cfg, message):
     mfact = re.search(r"\[FACT\]\s*(.+)", reply, re.S)
     if mfact:
         txt = " ".join(mfact.group(1).split())[:300]
+        bad = ("؟" in txt or "?" in txt or len(txt) < 4 or txt.startswith(("ازاي", "إزاي", "ايه", "إيه", "ليه", "مين", "فين")))
+        if bad:
+            send(cfg, chat_id, "تمام.")
+            db_add(chat_id, "user", user_text)
+            db_add(chat_id, "assistant", "تمام")
+            return
         if txt:
             ex_add(chat_id, "fact", txt, 0)
             db_add(chat_id, "user", user_text)
