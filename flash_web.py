@@ -29,6 +29,8 @@ DEFAULTS = {
     "VOICE": "ar-EG-SalmaNeural",
     "TTS_VOICE": "Sulafat",
     "EL_VOICE": "EXAVITQu4vr4xnSDxMaL",
+    "GROQ_BASE": "https://api.groq.com/openai/v1",
+    "GROQ_MODELS": "qwen/qwen3.8-27b,openai/gpt-oss-120b",
     "VISION_MODELS": "openrouter/free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free",
     "EL_MODEL": "eleven_multilingual_v2",
     "TTS_MODEL": "gemini-3.8-flash-tts",
@@ -62,7 +64,7 @@ def load_config():
                 continue
             key, value = line.split("=", 1)
             cfg[key.strip().lstrip("\ufeff")] = value.strip().strip('"').strip("'")
-    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS"]:
+    for key in list(DEFAULTS) + ["BOT_TOKEN", "API_KEY", "PORT", "DATABASE_URL", "VOICE", "VOICE_MODE", "TTS_VOICE", "TTS_MODEL", "GEMINI_API_KEY", "VOICE_EN", "EL_VOICE", "EL_MODEL", "ELEVENLABS_API_KEY", "VISION_MODELS", "GROQ_API_KEY", "GROQ_BASE", "GROQ_MODELS"]:
         if os.environ.get(key):
             cfg[key] = os.environ[key]
     return cfg
@@ -70,7 +72,7 @@ def load_config():
 
 def http_json(url, payload=None, headers=None, timeout=120):
     data = None
-    hdrs = {"Content-Type": "application/json"}
+    hdrs = {"Content-Type": "application/json", "User-Agent": "FLASH/1.0"}
     if headers:
         hdrs.update(headers)
     if payload is not None:
@@ -392,71 +394,26 @@ def send_voice(cfg, chat_id, text):
 # ---------- الموديل ----------
 
 def ask(cfg, messages):
-    models = [cfg["MODEL"]] + [m.strip() for m in cfg["FALLBACK_MODELS"].split(",") if m.strip()]
-    last = "مفيش موديل رد"
-    for model in models:
+    """بنجرب Groq الأول (حصته لوحده)، وبعدها OpenRouter."""
+    attempts = []
+    groq_key = (cfg.get("GROQ_API_KEY") or "").strip()
+    if groq_key:
+        for m in (cfg.get("GROQ_MODELS") or "").split(","):
+            if m.strip():
+                attempts.append(((cfg.get("GROQ_BASE") or "https://api.groq.com/openai/v1").rstrip("/") + "/chat/completions",
+                                 m.strip(), groq_key))
+    for m in [cfg["MODEL"]] + [x.strip() for x in cfg["FALLBACK_MODELS"].split(",") if x.strip()]:
+        attempts.append((cfg["API_BASE"].rstrip("/") + "/chat/completions", m, cfg["API_KEY"]))
+    for url, model, key in attempts:
         try:
-            data = http_json(cfg["API_BASE"].rstrip("/") + "/chat/completions",
-                             {"model": model, "messages": messages, "temperature": 0.7},
-                             {"Authorization": "Bearer %s" % cfg["API_KEY"]})
+            data = http_json(url, {"model": model, "messages": messages, "temperature": 0.7},
+                             {"Authorization": "Bearer %s" % key})
             return data["choices"][0]["message"]["content"]
         except urllib.error.HTTPError as e:
-            last = "%s -> %s" % (model, e.code)
-            print("[llm] " + last)
+            print("[llm] %s -> %s" % (model, e.code))
         except Exception as e:
-            last = "%s -> %s" % (model, e)
-            print("[llm] " + last)
+            print("[llm] %s -> %s" % (model, e))
     return "معلش، الموديل مش راضي يرد دلوقتي."
-
-
-MAX_DOC_CHARS = 20000
-
-
-def extract_document(data, filename, mime):
-    """بنحول الملف لنص. بيرجع (نوع, محتوى) — النوع text أو image أو None."""
-    name = (filename or "").lower()
-    mime = (mime or "").lower()
-    try:
-        if mime.startswith("image/") or name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
-            return "image", base64.b64encode(data).decode()
-        if mime == "application/pdf" or name.endswith(".pdf"):
-            from pypdf import PdfReader
-            import io
-            reader = PdfReader(io.BytesIO(data))
-            pages = []
-            for page in reader.pages:
-                pages.append(page.extract_text() or "")
-            return "text", "\n".join(pages)[:MAX_DOC_CHARS]
-        if name.endswith(".docx") or "wordprocessingml" in mime:
-            from docx import Document
-            import io
-            doc = Document(io.BytesIO(data))
-            parts = [p.text for p in doc.paragraphs if p.text.strip()]
-            return "text", "\n".join(parts)[:MAX_DOC_CHARS]
-        if name.endswith((".xlsx", ".xlsm")) or "spreadsheetml" in mime:
-            from openpyxl import load_workbook
-            import io
-            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-            rows = []
-            for ws in wb.worksheets:
-                rows.append("[%s]" % ws.title)
-                for i, row in enumerate(ws.iter_rows(values_only=True)):
-                    if i > 200:
-                        break
-                    cells = [str(c) for c in row if c is not None]
-                    if cells:
-                        rows.append(" | ".join(cells))
-            return "text", "\n".join(rows)[:MAX_DOC_CHARS]
-        if mime.startswith("text/") or name.endswith((".txt", ".md", ".csv", ".json", ".py", ".js", ".html", ".xml", ".log", ".sql", ".ini", ".yml", ".yaml")):
-            for enc in ("utf-8", "utf-16", "cp1256", "latin-1"):
-                try:
-                    return "text", data.decode(enc)[:MAX_DOC_CHARS]
-                except Exception:
-                    continue
-            return "text", data.decode("utf-8", "replace")[:MAX_DOC_CHARS]
-    except Exception as e:
-        print("[doc] فشل: %s" % e)
-    return None, None
 
 
 def tg_photo_b64(cfg, file_id):
@@ -479,6 +436,38 @@ def tg_file_bytes(cfg, file_id):
     url = "https://api.telegram.org/file/bot%s/%s" % (cfg["BOT_TOKEN"], path)
     with urllib.request.urlopen(url, timeout=120) as resp:
         return resp.read(), path
+
+
+def groq_stt(cfg, data, filename="voice.oga"):
+    """تفريغ صوتي بـ Groq Whisper (مجاني)."""
+    key = (cfg.get("GROQ_API_KEY") or "").strip()
+    if not key:
+        return None
+    boundary = "----flash%s" % uuid.uuid4().hex
+    body = bytearray()
+    body.extend(("--%s\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n"
+                 % boundary).encode("utf-8"))
+    body.extend(("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
+                 "Content-Type: audio/ogg\r\n\r\n" % (boundary, filename)).encode("utf-8"))
+    body.extend(data)
+    body.extend(("\r\n--%s--\r\n" % boundary).encode("utf-8"))
+    base = (cfg.get("GROQ_BASE") or "https://api.groq.com/openai/v1").rstrip("/")
+    req = urllib.request.Request(base + "/audio/transcriptions", data=bytes(body),
+                                 headers={"Authorization": "Bearer " + key,
+                                          "User-Agent": "FLASH/1.0",
+                                          "Content-Type": "multipart/form-data; boundary=%s" % boundary})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        return (d.get("text") or "").strip()
+    except Exception as e:
+        print("[stt-groq] فشل: %s" % e)
+        return None
+
+
+def transcribe(cfg, data, filename="voice.oga"):
+    """بنجرب Groq الأول، وبعدها ElevenLabs."""
+    return groq_stt(cfg, data, filename) or eleven_stt(cfg, data, filename)
 
 
 def eleven_stt(cfg, data, filename="voice.oga"):
@@ -569,7 +558,7 @@ def handle(cfg, message):
         heard = None
         if got:
             data, fpath = got
-            heard = eleven_stt(cfg, data, fpath.rsplit("/", 1)[-1] or "voice.oga")
+            heard = transcribe(cfg, data, fpath.rsplit("/", 1)[-1] or "voice.oga")
         if not heard:
             send(cfg, chat_id, "مش عارف أسمع التسجيل ده دلوقتي. جرب تبعته تاني، أو اكتب اللي عايزه.")
             return
