@@ -261,7 +261,9 @@ CAPS_HINT = (
     "انت شغال جوه تليجرام، وبتقدر: تسمع الرسايل الصوتية اللي بتيجي من المستخدم، "
     "وتشوف الصور اللي بيبعتها، وتبعت رسايل صوتية. "
     "متقولش إنك مش قادر تسمع أو تشوف أو تبعت صوت، لأنك قادر. "
-    "واكتب من غير رموز ماركداون زي ** أو ## أو -، ولو عندك نقاط اكتبها بأرقام عادية في سطر جديد."
+    "واكتب من غير رموز ماركداون زي ** أو ## أو -، ولو عندك نقاط اكتبها بأرقام عادية في سطر جديد. "
+    "وكمان بتقدر ترسم صور، وتقرا أي لينك يتبعتلك، وتعرف مواقيت الصلاة والجو وأسعار الدولار والدهب. "
+    "لو سألك عن حاجة ليها علاقة بدول، استخدم المعلومات الحية اللي جاية في البرومبت ومتقولش مش عارف."
 )
 
 LANG_HINT = (
@@ -549,6 +551,168 @@ def ask_vision(cfg, messages):
 
 # ---------- المعالجه ----------
 
+
+# ---------- أدوات حية (بلا مفاتيح) ----------
+
+URL_RE = re.compile(r"https?://[^\s<>\"']+")
+
+
+def http_bytes(url, timeout=45):
+    req = urllib.request.Request(url, headers={"User-Agent": "FLASH/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def http_str(url, timeout=45):
+    return http_bytes(url, timeout=timeout).decode("utf-8", "replace")
+
+
+def now_local():
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+        return datetime.now(ZoneInfo("Africa/Cairo"))
+    except Exception:
+        from datetime import datetime, timezone, timedelta
+        return datetime.now(timezone(timedelta(hours=2)))
+
+
+AR_DAYS = ["الاتنين", "التلات", "الأربع", "الخميس", "الجمعة", "السبت", "الحد"]
+
+
+def time_line():
+    d = now_local()
+    return "التاريخ والوقت دلوقتي في القاهرة: %s %d/%d/%d الساعة %s" % (
+        AR_DAYS[d.weekday()], d.day, d.month, d.year, d.strftime("%I:%M %p"))
+
+
+def prayer_line():
+    d = now_local()
+    url = ("https://api.aladhan.com/v1/timingsByCity/%02d-%02d-%d?city=Cairo&country=Egypt&method=5"
+           % (d.day, d.month, d.year))
+    t = json.loads(http_str(url, timeout=30))["data"]["timings"]
+    names = [("Fajr", "الفجر"), ("Dhuhr", "الظهر"), ("Asr", "العصر"),
+             ("Maghrib", "المغرب"), ("Isha", "العشاء")]
+    return "مواقيت الصلاة النهارده في القاهرة: " + "، ".join("%s %s" % (ar, t[k]) for k, ar in names)
+
+
+def weather_line(city="Cairo"):
+    return "الجو دلوقتي: " + http_str("https://wttr.in/%s?format=3&m" % city, timeout=30).strip()
+
+
+def money_line():
+    parts = []
+    try:
+        fx = json.loads(http_str("https://open.er-api.com/v6/latest/USD", timeout=30))
+        egp = (fx.get("rates") or {}).get("EGP")
+        if egp:
+            parts.append("الدولار = %.2f جنيه" % egp)
+            try:
+                gold = json.loads(http_str("https://api.gold-api.com/price/XAU", timeout=30))
+                usd_oz = gold.get("price")
+                if usd_oz:
+                    g24 = usd_oz / 31.1035 * egp
+                    parts.append("الدهب عيار 24 = %.0f جنيه للجرام" % g24)
+                    parts.append("عيار 21 = %.0f جنيه" % (g24 * 21 / 24))
+                    parts.append("عيار 18 = %.0f جنيه" % (g24 * 18 / 24))
+            except Exception as e:
+                print("[gold] %s" % e)
+    except Exception as e:
+        print("[fx] %s" % e)
+    if not parts:
+        return ""
+    return "الأسعار دلوقتي: " + "، ".join(parts)
+
+
+def read_link(url):
+    try:
+        txt = http_str("https://r.jina.ai/" + url, timeout=60)
+        return txt[:4500]
+    except Exception as e:
+        print("[link] %s" % e)
+        return ""
+
+
+def gen_image(prompt):
+    import urllib.parse
+    q = urllib.parse.quote(prompt[:400])
+    return http_bytes("https://image.pollinations.ai/prompt/%s?width=1024&height=1024&nologo=true" % q, timeout=120)
+
+
+def tg_send_photo(cfg, chat_id, data, caption=""):
+    url = "https://api.telegram.org/bot%s/sendPhoto" % cfg["BOT_TOKEN"]
+    boundary = "----flash%s" % uuid.uuid4().hex
+    body = bytearray()
+
+    def part(name, value):
+        body.extend(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                     % (boundary, name, value)).encode("utf-8"))
+
+    part("chat_id", str(chat_id))
+    if caption:
+        part("caption", caption)
+    body.extend(("--%s\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"img.jpg\"\r\n"
+                 "Content-Type: image/jpeg\r\n\r\n" % boundary).encode("utf-8"))
+    body.extend(data)
+    body.extend(("\r\n--%s--\r\n" % boundary).encode("utf-8"))
+    req = urllib.request.Request(url, data=bytes(body), headers={
+        "Content-Type": "multipart/form-data; boundary=%s" % boundary})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        print("[photo] %s %s" % (e.code, e.read().decode("utf-8", "replace")[:200]))
+    except Exception as e:
+        print("[photo] %s" % e)
+    return None
+
+
+def image_prompt(cfg, text):
+    try:
+        r = ask(cfg, [
+            {"role": "system", "content": "Convert the request into a short vivid English image prompt. Output only the prompt, no quotes, no explanation."},
+            {"role": "user", "content": text},
+        ])
+        r = (r or "").strip().strip('"').replace("\n", " ")
+        return r[:300] or text
+    except Exception as e:
+        print("[imgprompt] %s" % e)
+        return text
+
+
+DRAW_WORDS = ("ارسم", "ارسملي", "ارسم لى", "اعمل صورة", "اعملي صورة", "صمم صورة", "ولد صورة", "generate image", "draw ")
+
+
+def wants_image(text):
+    t = text.lower()
+    return any(w in t for w in DRAW_WORDS)
+
+
+def live_context(text):
+    """بنجهز معلومات حية حسب اللي المستخدم بيسأل عنه."""
+    out = [time_line()]
+    t = text.lower()
+    try:
+        if any(k in t for k in ("مواقيت", "الصلاة", "الصلاه", "صلاة", "الفجر", "المغرب", "العشاء", "العشا")):
+            out.append(prayer_line())
+    except Exception as e:
+        print("[prayer] %s" % e)
+    try:
+        if any(k in t for k in ("الجو", "الطقس", "درجة الحرارة", "درجه الحراره", "مطر")):
+            out.append(weather_line())
+    except Exception as e:
+        print("[weather] %s" % e)
+    try:
+        if any(k in t for k in ("الدولار", "الدهب", "الذهب", "العملات", "الجنيه مقابل")):
+            m = money_line()
+            if m:
+                out.append(m)
+    except Exception as e:
+        print("[money] %s" % e)
+    return "\n".join(out)
+
+
+
 def handle(cfg, message):
     chat_id = message["chat"]["id"]
     text = (message.get("text") or "").strip()
@@ -615,7 +779,40 @@ def handle(cfg, message):
         return
 
     tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
-    sys_prompt = cfg["SYSTEM_PROMPT"] + "\n\n" + VOICE_HINT + "\n" + LANG_HINT + "\n" + CAPS_HINT
+
+    if text and not photo and wants_image(text):
+        try:
+            pr = image_prompt(cfg, text)
+            print("[img] %s" % pr)
+            data = gen_image(pr)
+            if tg_send_photo(cfg, chat_id, data, caption="اتفضل"):
+                db_add(chat_id, "user", text)
+                db_add(chat_id, "assistant", "[صورة] " + pr)
+                return
+            send(cfg, chat_id, "مش عارف أطلع الصورة دلوقتي، جرب تاني بعد شوية.")
+            return
+        except Exception as e:
+            print("[img] %s" % e)
+            send(cfg, chat_id, "مش عارف أطلع الصورة دلوقتي، جرب تاني بعد شوية.")
+            return
+
+    extra = ""
+    try:
+        extra = live_context(text) if text else time_line()
+    except Exception as e:
+        print("[live] %s" % e)
+    if text:
+        links = URL_RE.findall(text)[:2]
+        for u in links:
+            try:
+                body = read_link(u)
+                if body:
+                    extra += "\n\nمحتوى اللينك %s:\n%s" % (u, body)
+            except Exception as e:
+                print("[link] %s" % e)
+
+    sys_prompt = (cfg["SYSTEM_PROMPT"] + "\n\n" + VOICE_HINT + "\n" + LANG_HINT + "\n" + CAPS_HINT
+                  + "\n\nمعلومات حية استخدمها في ردك لو المستخدم سأل عن حاجة ليها علاقة:\n" + extra)
 
     if photo:
         try:
