@@ -265,7 +265,9 @@ CAPS_HINT = (
     "وكمان بتقدر ترسم صور، وتقرا أي لينك يتبعتلك، وتعرف مواقيت الصلاة والجو وأسعار الدولار والدهب. "
     "لو سألك عن حاجة ليها علاقة بدول، استخدم المعلومات الحية اللي جاية في البرومبت ومتقولش مش عارف. "
     "ولو المستخدم طلب صورة، أو طلب تعديل على صورة رسمتها قبل كده (زي: واقعية أكتر، غير الخلفية، اعملها تاني)، "
-    "ارد بالعلامة [DRAW] وبعدها على طول وصف انجليزي دقيق للمشهد، ومتكتبش أي كلام تاني خالص معاها."
+    "ارد بالعلامة [DRAW] وبعدها على طول وصف انجليزي دقيق للمشهد، ومتكتبش أي كلام تاني خالص معاها. "
+    "الوصف لازم يكون ترجمة أمينة لطلب المستخدم: متزودش حاجة هو مطلبهاش، ومتحطش سجاير ولا خمور ولا كلام مكتوب إلا لو هو قال كده. "
+    "لو قال بيشرب عصير، يبقى عصير مش سيجارة."
 )
 
 LANG_HINT = (
@@ -643,7 +645,7 @@ def cf_image(cfg, prompt):
     url = ("https://api.cloudflare.com/client/v4/accounts/%s/ai/run/"
            "@cf/black-forest-labs/flux-1-schnell" % acct)
     try:
-        data = http_json(url, {"prompt": prompt[:600], "steps": 6},
+        data = http_json(url, {"prompt": prompt[:600], "steps": 8},
                          {"Authorization": "Bearer %s" % tok}, timeout=120)
         if not data.get("success"):
             print("[cfimg] %s" % json.dumps(data)[:200])
@@ -695,7 +697,7 @@ def tg_send_photo(cfg, chat_id, data, caption=""):
 def image_prompt(cfg, text):
     try:
         r = ask(cfg, [
-            {"role": "system", "content": "You write prompts for a text-to-image model. Turn the request into 1-2 sentences in English describing the exact scene: subject, what it is doing, setting, lighting, style. Be concrete about the action so the model does not merge things (if a cat drinks tea, say the cat sits next to a cup and sips from it). No text in the image. Output only the prompt."},
+            {"role": "system", "content": "You write prompts for a text-to-image model. Translate the user's request into English faithfully: keep every element they named, add nothing they did not ask for. Never add smoking, cigarettes, alcohol, or text unless asked. If they mention a drink, show that drink being drunk. Be precise about where small objects are, e.g. 'a cigarette held between his lips', 'a glass raised to his mouth'. Then add only style words (photorealistic, natural light, 35mm). Output only the prompt, one or two sentences."},
             {"role": "user", "content": text},
         ])
         r = (r or "").strip().strip('"').replace("\n", " ")
