@@ -369,7 +369,9 @@ VOICE_HINT = (
 CAPS_HINT = (
     "انت جوه تليجرام. تقدر تسمع الرسايل الصوتية، وتشوف الصور، وتبعت رسايل صوتية، وترسم صور، "
     "وتقرا أي لينك، وتعرف مواقيت الصلاة والجو وأسعار الدولار والدهب. متقولش إنك مش قادر على دول. "
-    "اكتب من غير ماركداون خالص: ممنوع ** و | و #، وممنوع جداول. جمل قصيرة، ومتكررش نفس الجملة اللي قلتها قبل كده. "
+    "اكتب من غير ماركداون خالص: ممنوع ** و | و #، وممنوع جداول تماماً. "
+    "لو بتقارن حاجات أو بتدي درجات، اكتب سطر قصير لكل حاجة مش جدول. "
+    "سيب سطر فاضي بين كل جزء، وخلي الرد قصير على قد ما تقدر، ومتكررش نفس الجملة اللي قلتها قبل كده. "
     "علامات لازم تستخدمها بالظبط: [DRAW] وصف انجليزي، [REMIND] التاريخ والوقت ثم | ثم النص، "
     "[NOTE] النص، [FACT] معلومة عن المستخدم، [REACT] إيموجي. "
     "لو طلب صورة أو تعديل على صورة، ارد بـ [DRAW] وبعده وصف انجليزي أمين لطلبه من غير زيادة. "
@@ -400,6 +402,37 @@ def wants_voice(text):
     if t.startswith("/voice"):
         return True
     return any(w in t for w in VOICE_TRIGGERS)
+
+
+def format_telegram(text):
+    """بنشيل الماركداون والجداول عشان الرسالة تطلع مرتبة على تليجرام."""
+    if not text:
+        return text
+    out = []
+    for raw in text.split("\n"):
+        s = raw.rstrip()
+        st = s.strip()
+        if not st:
+            out.append("")
+            continue
+        if "|" in st and re.fullmatch(r"[\s:\-|]+", st):
+            continue
+        if st.startswith("|") or (st.count("|") >= 2 and st.endswith("|")):
+            cells = [c.strip() for c in st.strip("|").split("|")]
+            cells = [c for c in cells if c]
+            if not cells:
+                continue
+            out.append(cells[0] if len(cells) == 1 else " • ".join(cells))
+            continue
+        out.append(s)
+    text = "\n".join(out)
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
+    text = text.replace("**", "").replace("__", "").replace("`", "")
+    text = re.sub(r"(?m)^\s*[-*_]{3,}\s*$", "", text)
+    text = re.sub(r"(?<!\w)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\w)", r"\1", text)
+    text = re.sub(r"(?m)^\s*[-*]\s+", "• ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 def clean_for_speech(text):
@@ -1836,6 +1869,7 @@ def handle(cfg, message):
         db_add(chat_id, "assistant", "(رديت بإيموجي)")
         return
 
+    reply = format_telegram(reply)
     voice_marked = "[VOICE]" in reply
     if voice_marked:
         reply = reply.replace("[VOICE]", "").strip()
