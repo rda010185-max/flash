@@ -788,8 +788,10 @@ AR_DAYS = ["الاتنين", "التلات", "الأربع", "الخميس", "ا
 
 def time_line():
     d = now_local()
-    return "التاريخ والوقت دلوقتي في القاهرة: %s %d/%d/%d الساعة %s" % (
-        AR_DAYS[d.weekday()], d.day, d.month, d.year, d.strftime("%I:%M %p"))
+    h = d.hour % 12 or 12
+    ampm = "ص" if d.hour < 12 else "م"
+    return "التاريخ والوقت دلوقتي في القاهرة: %s %d/%d/%d الساعة %d:%02d %s" % (
+        AR_DAYS[d.weekday()], d.day, d.month, d.year, h, d.minute, ampm)
 
 
 def prayer_line():
@@ -799,7 +801,18 @@ def prayer_line():
     t = json.loads(http_str(url, timeout=30))["data"]["timings"]
     names = [("Fajr", "الفجر"), ("Dhuhr", "الظهر"), ("Asr", "العصر"),
              ("Maghrib", "المغرب"), ("Isha", "العشاء")]
-    return "مواقيت الصلاة النهارده في القاهرة: " + "، ".join("%s %s" % (ar, t[k]) for k, ar in names)
+
+    def h12(v):
+        v = (v or "").split(" ")[0]
+        try:
+            hh, mm = v.split(":")[:2]
+            h = int(hh) % 12 or 12
+            return "%d:%s %s" % (h, mm, "ص" if int(hh) < 12 else "م")
+        except Exception:
+            return v
+
+    return "مواقيت الصلاة النهارده في القاهرة: " + "، ".join(
+        "%s %s" % (ar, h12(t[k])) for k, ar in names)
 
 
 def weather_line(city="Cairo"):
@@ -1528,6 +1541,44 @@ def ar_time(epoch):
     return "%d:%02d %s" % (h, d.minute, "ص" if d.hour < 12 else "م")
 
 
+def news_line(cfg, query="أهم أخبار مصر النهاردة", n=4):
+    """أخبار النهاردة بس، من غير لينكات."""
+    items = []
+    key = (cfg.get("SERPER_API_KEY") or "").strip()
+    if key:
+        try:
+            d = http_json("https://google.serper.dev/news",
+                          {"q": query[:120], "num": int(n), "tbs": "qdr:d"},
+                          {"X-API-KEY": key}, timeout=45)
+            for r in (d.get("news") or [])[:n]:
+                t = " ".join((r.get("title") or "").split())
+                src = " ".join((r.get("source") or "").split())
+                if t:
+                    items.append((t[:140], src))
+        except Exception as e:
+            print("[news] %s" % e)
+    if not items:
+        try:
+            k2 = (cfg.get("TAVILY_API_KEY") or "").strip()
+            if k2:
+                d = http_json("https://api.tavily.com/search",
+                              {"query": query, "max_results": int(n), "search_depth": "basic",
+                               "topic": "news", "days": 2},
+                              {"Authorization": "Bearer %s" % k2}, timeout=45)
+                for r in (d.get("results") or [])[:n]:
+                    t = " ".join((r.get("title") or "").split())
+                    if t:
+                        items.append((t[:140], ""))
+        except Exception as e:
+            print("[news] %s" % e)
+    if not items:
+        return ""
+    out = ["أهم أخبار النهاردة:"]
+    for i, (t, src) in enumerate(items, 1):
+        out.append("%d. %s%s" % (i, t, (" — " + src) if src else ""))
+    return "\n".join(out)
+
+
 def morning_digest(cfg):
     parts = ["صباح الخير ☀️", time_line()]
     try:
@@ -1539,7 +1590,7 @@ def morning_digest(cfg):
     except Exception as e:
         print("[digest-weather] %s" % e)
     try:
-        w = web_search(cfg, "أهم أخبار مصر النهاردة", n=2)
+        w = news_line(cfg, "أهم أخبار مصر النهاردة", n=4)
         if w:
             parts.append(w)
     except Exception as e:
