@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import os
+import random
 import re
 import sqlite3
 import threading
@@ -369,6 +370,8 @@ VOICE_HINT = (
 CAPS_HINT = (
     "انت جوه تليجرام. تقدر تسمع الرسايل الصوتية، وتشوف الصور، وتبعت رسايل صوتية، وترسم صور، "
     "وتقرا أي لينك، وتعرف مواقيت الصلاة والجو وأسعار الدولار والدهب. متقولش إنك مش قادر على دول. "
+    "وبتلعب ألعاب: تخمين رقم، حجرة ورقة مقص، فزورة، أسئلة ثقافة، حروف مبعثرة، إكس أو، صح ولا غلط. "
+    "لو حد طلب يلعب، قوله يكتب اسم اللعبة اللي عايزها من دول. "
     "اكتب من غير ماركداون خالص: ممنوع ** و | و #، وممنوع جداول تماماً. "
     "لو بتقارن حاجات أو بتدي درجات، اكتب سطر قصير لكل حاجة مش جدول. "
     "سيب سطر فاضي بين كل جزء، وخلي الرد قصير على قد ما تقدر، ومتكررش نفس الجملة اللي قلتها قبل كده. "
@@ -1636,6 +1639,370 @@ def extract_document(data, filename, mime):
     return "other", ""
 
 
+# ---------- الألعاب ----------
+
+GAME_MENU = (
+    "أنا جاهز، اختار لعبة واكتب اسمها:\n"
+    "1. تخمين رقم\n"
+    "2. حجرة ورقة مقص\n"
+    "3. فزورة\n"
+    "4. أسئلة ثقافة\n"
+    "5. حروف مبعثرة\n"
+    "6. إكس أو\n"
+    "7. صح ولا غلط"
+)
+
+RIDDLES = [
+    ("حاجة كل ما تاخد منها تكبر، إيه هي؟", ["حفرة", "الحفرة", "حفره"]),
+    ("له أسنان ومش بيعض، إيه هو؟", ["مشط", "المشط"]),
+    ("بيتكلم من غير لسان، إيه هو؟", ["صدى", "الصدى"]),
+    ("بيجري وملوش رجلين، إيه هو؟", ["مية", "المية", "ماء", "الماء", "مياه"]),
+    ("كل ما تقرب منه يبعد، إيه هو؟", ["أفق", "الأفق", "افق"]),
+    ("بيطير من غير جناح، إيه هو؟", ["وقت", "الوقت"]),
+    ("ابن أمك وأبوك ومش أخوك، مين؟", ["انت", "أنت", "انا", "أنا"]),
+    ("له عين واحدة ومش بيشوف، إيه هو؟", ["ابرة", "الإبرة", "ابره"]),
+    ("بيشيل حاجات وهو معاك في جيبك، إيه هو؟", ["شنطة", "الشنطة", "محفظة", "المحفظة"]),
+    ("بيبان في السما بالليل وبيختفي في النهار، إيه هو؟", ["نجوم", "النجوم", "نجمة", "النجمة", "قمر", "القمر"]),
+]
+
+QUIZ = [
+    ("إيه عاصمة مصر؟", ["القاهرة", "القاهره"]),
+    ("كم عدد أيام السنة الكبيسة؟", ["366"]),
+    ("إيه أكبر كوكب في المجموعة الشمسية؟", ["المشتري", "مشتري"]),
+    ("كم عدد حروف اللغة العربية؟", ["28", "٢٨"]),
+    ("في أي قارة تقع مصر؟", ["افريقيا", "أفريقيا", "أفريقيا"]),
+    ("إيه رمز عنصر الأكسجين الكيميائي؟", ["o", "او", "أو"]),
+    ("كم عدد لاعيبة فريق كرة القدم في الملعب؟", ["11", "١١"]),
+    ("إيه أسرع حيوان بري؟", ["الفهد", "فهد", "الشيتا"]),
+    ("مين أول واحد مشى على القمر؟", ["نيل ارمسترونج", "نيل أرمسترونج", "ارمسترونج", "أرمسترونج"]),
+    ("إيه أكبر دولة عربية من حيث المساحة؟", ["الجزائر", "جزائر"]),
+    ("إيه الحيوان اللي بيتلقب بسفينة الصحراء؟", ["الجمل", "جمل"]),
+    ("كم دقيقة في الساعة الواحدة؟", ["60", "٦٠"]),
+    ("إيه أطول نهر في العالم؟", ["النيل", "نيل"]),
+    ("كم عدد أضلاع المثلث؟", ["3", "٣"]),
+    ("إيه العضو اللي بيضخ الدم في الجسم؟", ["القلب", "قلب"]),
+]
+
+TRUTHS = [
+    ("القاهرة عاصمة مصر.", "صح"),
+    ("الشمس بتشرق من الغرب.", "غلط"),
+    ("الماء بيتجمد عند صفر درجة مئوية.", "صح"),
+    ("أكبر كوكب في المجموعة الشمسية هو الأرض.", "غلط"),
+    ("الجمل بيعيش في الصحراء.", "صح"),
+    ("الحصان عنده خمس رجلين.", "غلط"),
+    ("مصر موجودة في قارة أفريقيا.", "صح"),
+    ("القمر بيطلع في النهار بس.", "غلط"),
+    ("الأسد من الحيوانات اللاحمة.", "صح"),
+    ("الطماطم من الفواكه علمياً.", "صح"),
+]
+
+WORDS = ["مدرسة", "كمبيوتر", "تليفون", "قهوة", "كتاب", "نافذة", "سيارة", "مفتاح",
+         "شمس", "بحر", "قلم", "طاولة", "ليمون", "شارع", "مكتبة", "ساعة"]
+
+XO_LINES = ((0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6))
+
+GAME_STARTS = {
+    "guess": ("تخمين رقم", "خمن رقم", "خمن الرقم", "خمنلي رقم", "رقم سري"),
+    "rps": ("حجرة ورقة مقص", "حجر ورقه مقص", "حجرة ورقة", "حجر ورقة مقص", "حجر ورقه"),
+    "riddle": ("فزورة", "فزوره", "فوازير", "لغز", "الغاز", "ألغاز"),
+    "quiz": ("اسئلة ثقافة", "أسئلة ثقافة", "اسئله ثقافه", "كويز", "quiz"),
+    "scramble": ("حروف مبعثرة", "حروف مبعتره", "كلمة مبعثرة", "كلمه مبعتره", "خمن الكلمة"),
+    "xo": ("اكس او", "إكس أو", "اكس أو", "xo", "تيك تاك تو"),
+    "tf": ("صح ولا غلط", "صح وغلط", "صح او غلط", "صح أو غلط"),
+}
+GAME_MENU_WORDS = ("العب معايا", "العاب", "ألعاب", "العب", "لعبة", "لعبه", "نلعب")
+GAME_END_WORDS = ("خلص", "بطل", "كفاية", "كفايه", "سيبه", "سيبها", "قفل اللعبة", "قفل اللعبه", "انهي اللعبة", "أنهي اللعبة")
+
+
+def _norm_ans(s):
+    s = (s or "").strip().lower()
+    s = re.sub(r"[^\w\u0600-\u06FF]+", "", s)
+    s = (s.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+          .replace("ة", "ه").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي"))
+    if s.startswith("ال") and len(s) > 3:
+        s = s[2:]
+    return s
+
+
+def _digits(s):
+    tr = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+    s = (s or "").translate(tr)
+    m = re.search(r"\d+", s)
+    return int(m.group(0)) if m else None
+
+
+def game_get(chat_id):
+    try:
+        rows = ex_rows(chat_id=chat_id, kind="game", limit=5)
+    except Exception as e:
+        print("[game] %s" % e)
+        return None, None
+    if not rows:
+        return None, None
+    row = rows[-1]
+    try:
+        return row[0], json.loads(row[3])
+    except Exception:
+        return row[0], None
+
+
+def game_save(chat_id, row_id, st):
+    try:
+        if row_id:
+            ex_done(row_id)
+        ex_add(chat_id, "game", json.dumps(st, ensure_ascii=False), 0)
+    except Exception as e:
+        print("[game] %s" % e)
+
+
+def game_stop(chat_id, row_id):
+    try:
+        if row_id:
+            ex_done(row_id)
+    except Exception as e:
+        print("[game] %s" % e)
+
+
+def _xo_show(board):
+    cells = [c if c else str(i + 1) for i, c in enumerate(board)]
+    return "\n".join("%s   %s   %s" % tuple(cells[i:i + 3]) for i in (0, 3, 6))
+
+
+def _xo_winner(board):
+    for a, b, c in XO_LINES:
+        if board[a] and board[a] == board[b] == board[c]:
+            return board[a]
+    return ""
+
+
+def _xo_bot(board):
+    for mark in ("O", "X"):
+        for a, b, c in XO_LINES:
+            line = [board[a], board[b], board[c]]
+            if line.count(mark) == 2 and line.count("") == 1:
+                return a if board[a] == "" else (b if board[b] == "" else c)
+    if board[4] == "":
+        return 4
+    free = [i for i in range(9) if board[i] == ""]
+    return random.choice(free) if free else None
+
+
+def _scramble(w):
+    letters = list(w)
+    for _ in range(6):
+        random.shuffle(letters)
+        if "".join(letters) != w:
+            break
+    return " ".join(letters)
+
+
+def game_new(chat_id, row_id, kind):
+    if kind == "guess":
+        st = {"kind": "guess", "secret": random.randint(1, 100), "tries": 0}
+        game_save(chat_id, row_id, st)
+        return "اخترت رقم من 1 لـ 100. خمّن أول تخمين 👇"
+    if kind == "rps":
+        game_save(chat_id, row_id, {"kind": "rps", "w": 0, "l": 0, "d": 0})
+        return "يلا، قولي حجرة ولا ورقة ولا مقص."
+    if kind == "riddle":
+        i = random.randrange(len(RIDDLES))
+        game_save(chat_id, row_id, {"kind": "riddle", "i": i})
+        return "فزورة:\n" + RIDDLES[i][0]
+    if kind == "quiz":
+        order = random.sample(range(len(QUIZ)), min(5, len(QUIZ)))
+        st = {"kind": "quiz", "order": order, "i": 0, "score": 0}
+        game_save(chat_id, row_id, st)
+        return "أسئلة ثقافة، 5 أسئلة والنتيجة في الآخر.\n\nالسؤال 1: " + QUIZ[order[0]][0]
+    if kind == "scramble":
+        w = random.choice(WORDS)
+        game_save(chat_id, row_id, {"kind": "scramble", "word": w, "tries": 0})
+        return "خمّن الكلمة:\n" + _scramble(w)
+    if kind == "xo":
+        board = [""] * 9
+        game_save(chat_id, row_id, {"kind": "xo", "board": board})
+        return "إكس أو، انت X وأنا O. اختار رقم من 1 لـ 9:\n\n" + _xo_show(board)
+    if kind == "tf":
+        order = random.sample(range(len(TRUTHS)), min(5, len(TRUTHS)))
+        st = {"kind": "tf", "order": order, "i": 0, "score": 0}
+        game_save(chat_id, row_id, st)
+        return "صح ولا غلط، 5 جمل.\n\n1. " + TRUTHS[order[0]][0]
+    return None
+
+
+def game_move(chat_id, row_id, st, t):
+    kind = st.get("kind")
+    low = t.lower()
+
+    if kind == "guess":
+        n = _digits(t)
+        if n is None:
+            return None
+        st["tries"] = int(st.get("tries", 0)) + 1
+        secret = int(st["secret"])
+        if n == secret:
+            game_stop(chat_id, row_id)
+            return "صح! الرقم %d، وخمّنت %d مرة 👏\n\nعايز تلعب تاني؟ اكتب \"العب معايا\"." % (n, st["tries"])
+        game_save(chat_id, row_id, st)
+        return ("أكبر من كده 👆" if n < secret else "أصغر من كده 👇") + "\n(محاولة %d)" % st["tries"]
+
+    if kind == "rps":
+        pick = None
+        if any(w in low for w in ("حجرة", "حجر", "rock")):
+            pick = "حجرة"
+        elif any(w in low for w in ("ورقة", "ورقه", "paper")):
+            pick = "ورقة"
+        elif any(w in low for w in ("مقص", "scissors")):
+            pick = "مقص"
+        if not pick:
+            return None
+        bot = random.choice(["حجرة", "ورقة", "مقص"])
+        if pick == bot:
+            st["d"] = int(st.get("d", 0)) + 1
+            res = "تعادل"
+        elif (pick, bot) in (("حجرة", "مقص"), ("ورقة", "حجرة"), ("مقص", "ورقة")):
+            st["w"] = int(st.get("w", 0)) + 1
+            res = "كسبت"
+        else:
+            st["l"] = int(st.get("l", 0)) + 1
+            res = "أنا كسبت"
+        game_save(chat_id, row_id, st)
+        return ("أنا اخترت %s وانت %s — %s\nالنتيجة: كسبت %d، خسرت %d، تعادل %d"
+                % (bot, pick, res, st.get("w", 0), st.get("l", 0), st.get("d", 0)))
+
+    if kind in ("riddle", "quiz", "tf", "scramble"):
+        if len(t) > 60 or "؟" in t or "?" in t:
+            return None
+
+    if kind == "riddle":
+        i = int(st.get("i", 0))
+        q, answers = RIDDLES[i % len(RIDDLES)]
+        if _norm_ans(t) in [_norm_ans(a) for a in answers]:
+            head = "صح! 👏"
+        else:
+            head = "لأ، الإجابة: " + answers[0]
+        j = random.randrange(len(RIDDLES))
+        game_save(chat_id, row_id, {"kind": "riddle", "i": j})
+        return head + "\n\nفزورة تانية:\n" + RIDDLES[j][0]
+
+    if kind == "quiz":
+        order = st.get("order") or []
+        i = int(st.get("i", 0))
+        if i >= len(order):
+            game_stop(chat_id, row_id)
+            return "خلصت الأسئلة. اكتب \"العب معايا\" لو عايز تلعب تاني."
+        q, answers = QUIZ[order[i]]
+        ok = _norm_ans(t) in [_norm_ans(a) for a in answers]
+        if ok:
+            st["score"] = int(st.get("score", 0)) + 1
+        st["i"] = i + 1
+        head = ("صح ✅ " if ok else "لأ، الإجابة: " + answers[0] + " ") + "— " + q
+        if st["i"] >= len(order):
+            game_stop(chat_id, row_id)
+            return head + "\n\nخلصت! نتيجتك %d من %d." % (st.get("score", 0), len(order))
+        game_save(chat_id, row_id, st)
+        return head + "\n\nالسؤال %d: %s" % (st["i"] + 1, QUIZ[order[st["i"]]][0])
+
+    if kind == "tf":
+        order = st.get("order") or []
+        i = int(st.get("i", 0))
+        if i >= len(order):
+            game_stop(chat_id, row_id)
+            return "خلصنا. اكتب \"العب معايا\" لو عايز تلعب تاني."
+        stmt, right = TRUTHS[order[i]]
+        ans = None
+        if any(w in low for w in ("صح", "true", "ايوه", "أيوه", "اه")):
+            ans = "صح"
+        elif any(w in low for w in ("غلط", "false", "لا")):
+            ans = "غلط"
+        if not ans:
+            return None
+        ok = ans == right
+        if ok:
+            st["score"] = int(st.get("score", 0)) + 1
+        st["i"] = i + 1
+        head = ("صح ✅" if ok else "لأ ❌") + " — الجملة " + right
+        if st["i"] >= len(order):
+            game_stop(chat_id, row_id)
+            return head + "\n\nخلصت! نتيجتك %d من %d." % (st.get("score", 0), len(order))
+        game_save(chat_id, row_id, st)
+        return head + "\n\n%d. %s" % (st["i"] + 1, TRUTHS[order[st["i"]]][0])
+
+    if kind == "scramble":
+        w = st.get("word") or random.choice(WORDS)
+        if _norm_ans(t) == _norm_ans(w):
+            nw = random.choice(WORDS)
+            game_save(chat_id, row_id, {"kind": "scramble", "word": nw, "tries": 0})
+            return "صح! 👏\n\nكلمة تانية:\n" + _scramble(nw)
+        st["tries"] = int(st.get("tries", 0)) + 1
+        if st["tries"] >= 3:
+            nw = random.choice(WORDS)
+            game_save(chat_id, row_id, {"kind": "scramble", "word": nw, "tries": 0})
+            return "الكلمة كانت: %s\n\nجرب دي:\n%s" % (w, _scramble(nw))
+        game_save(chat_id, row_id, st)
+        return "لأ، جرب تاني. أول حرف: " + w[0]
+
+    if kind == "xo":
+        board = st.get("board") or [""] * 9
+        n = _digits(t)
+        if n is None:
+            return None
+        if not 1 <= n <= 9:
+            return "اختار رقم من 1 لـ 9."
+        if board[n - 1]:
+            return "الخانة دي معمولة، اختار غيرها."
+        board[n - 1] = "X"
+        if _xo_winner(board) == "X":
+            game_stop(chat_id, row_id)
+            return _xo_show(board) + "\n\nكسبت! 👏"
+        if "" not in board:
+            game_stop(chat_id, row_id)
+            return _xo_show(board) + "\n\nتعادل."
+        b = _xo_bot(board)
+        if b is not None:
+            board[b] = "O"
+        st["board"] = board
+        if _xo_winner(board) == "O":
+            game_stop(chat_id, row_id)
+            return _xo_show(board) + "\n\nأنا كسبت 😄 اكتب \"العب معايا\" للتاني."
+        if "" not in board:
+            game_stop(chat_id, row_id)
+            return _xo_show(board) + "\n\nتعادل."
+        game_save(chat_id, row_id, st)
+        return _xo_show(board) + "\n\nدورك."
+
+    return None
+
+
+def game_handle(chat_id, text):
+    t = " ".join((text or "").split())
+    if not t or len(t) > 200:
+        return None
+    if t.lower().startswith("http"):
+        return None
+    low = t.lower()
+    row_id, st = game_get(chat_id)
+    kind = (st or {}).get("kind")
+
+    if kind and any(w in low for w in GAME_END_WORDS):
+        game_stop(chat_id, row_id)
+        return "قفلنا اللعبة. لو عايز تلعب تاني اكتب \"العب معايا\"."
+
+    for k, words in GAME_STARTS.items():
+        if any(w in low for w in words):
+            return game_new(chat_id, row_id, k)
+
+    if any(w in low for w in GAME_MENU_WORDS):
+        return GAME_MENU
+
+    if kind and st:
+        try:
+            return game_move(chat_id, row_id, st, t)
+        except Exception as e:
+            print("[game] %s" % e)
+            return None
+    return None
+
+
 def handle(cfg, message):
     chat_id = message["chat"]["id"]
     text = (message.get("text") or "").strip()
@@ -1704,6 +2071,18 @@ def handle(cfg, message):
     if text.startswith("/id") or text.startswith("/whoami"):
         send(cfg, chat_id, "رقم الشات: %s" % chat_id)
         return
+
+    if text and not photo:
+        try:
+            g = game_handle(chat_id, text)
+        except Exception as e:
+            print("[game] %s" % e)
+            g = None
+        if g:
+            send(cfg, chat_id, g)
+            db_add(chat_id, "user", text)
+            db_add(chat_id, "assistant", g)
+            return
 
     tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
 
