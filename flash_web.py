@@ -1749,6 +1749,19 @@ def handle(cfg, message):
     last = LAST_IMG.get(str(chat_id))
     if last:
         extra += "\n\nآخر صورة رسمتها كانت بوصف: " + last[:400]
+    if chat_id:
+        try:
+            seen_f = []
+            for r in ex_rows(chat_id=chat_id, kind="fact", limit=30):
+                c = " ".join((r[3] or "").split())[:200]
+                if c and c not in seen_f:
+                    seen_f.append(c)
+            if seen_f:
+                extra += ("\n\nحاجات انت عارفها عن المستخدم من الكلام اللي قبلك "
+                          "(استعملها بشكل طبيعي من غير ما تقول إنك بتقراها):\n"
+                          + "\n".join("- " + c for c in seen_f[:20]))
+        except Exception as e:
+            print("[facts] %s" % e)
     sys_prompt = (cfg["SYSTEM_PROMPT"] + "\n\n" + PERSONA_HINT + "\n" + EMPATHY_HINT + "\n" + VOICE_HINT + "\n" + LANG_HINT + "\n" + CAPS_HINT
                   + "\n\nمعلومات حية استخدمها في ردك لو المستخدم سأل عن حاجة ليها علاقة:\n" + extra
                   + "\n\nقاعدة مهمة: لو فيه نتايج بحث في النت فوق، اعتمد عليها قبل الخرايط وقبل أي حاجة انت فاكرها. "
