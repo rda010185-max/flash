@@ -2003,8 +2003,40 @@ def game_handle(chat_id, text):
     return None
 
 
+OWNER_ID = int(os.environ.get("OWNER_ID") or "5154628639")
+
+
+def flag_get(kind):
+    try:
+        rows = ex_rows(kind=kind, limit=1)
+        return rows[0][0] if rows else None
+    except Exception:
+        return None
+
+
+def allow_list():
+    out = []
+    try:
+        for r in ex_rows(kind="allow", limit=300):
+            c = str(r[3] or "").strip()
+            if c.isdigit():
+                out.append(int(c))
+    except Exception as e:
+        print("[allow] %s" % e)
+    return out
+
+
 def handle(cfg, message):
     chat_id = message["chat"]["id"]
+    if chat_id != OWNER_ID:
+        if flag_get("locked") and chat_id not in allow_list():
+            send(cfg, chat_id, "البوت مش متاح دلوقتي.")
+            try:
+                ex_add(chat_id, "pending", str(chat_id), 0)
+                send(cfg, OWNER_ID, "في حد بيحاول يستخدم البوت، رقمه %d.\nلو عايز تسمح له اكتب: اسمح له" % chat_id)
+            except Exception as e:
+                print("[allow] %s" % e)
+            return
     text = (message.get("text") or "").strip()
     photo = message.get("photo") or None
     voice_msg = message.get("voice") or message.get("audio") or message.get("video_note") or None
@@ -2071,6 +2103,46 @@ def handle(cfg, message):
     if text.startswith("/id") or text.startswith("/whoami"):
         send(cfg, chat_id, "رقم الشات: %s" % chat_id)
         return
+    if chat_id == OWNER_ID:
+        low = " ".join(text.split())
+        if any(k in low for k in ("اقفل البوت", "اقفله", "اقفل عليه", "اقفل على الناس")):
+            if not flag_get("locked"):
+                ex_add(chat_id, "locked", "1", 0)
+            send(cfg, chat_id, "قفلته. مفيش حد هيقدر يستخدمه غيرك، ولو حد حاول هبلغك.")
+            return
+        if any(k in low for k in ("افتح البوت", "افتحه للكل", "افتحه للناس", "افتحه")):
+            for r in ex_rows(kind="locked", limit=50):
+                ex_done(r[0])
+            send(cfg, chat_id, "فتحته، أي حد يقدر يستخدمه دلوقتي.")
+            return
+        if "اسمح" in low:
+            n = _digits(low)
+            if not n:
+                pend = ex_rows(kind="pending", limit=50)
+                if pend:
+                    n = int(pend[-1][3])
+                    ex_done(pend[-1][0])
+            if n:
+                if n not in allow_list():
+                    ex_add(chat_id, "allow", str(n), 0)
+                send(cfg, chat_id, "سمحتله، يقدر يستخدمه دلوقتي.")
+            else:
+                send(cfg, chat_id, "مفيش حد مستني إذن دلوقتي.")
+            return
+        if "امنع" in low or "شيله" in low:
+            n = _digits(low)
+            if n:
+                for r in ex_rows(kind="allow", limit=300):
+                    if str(r[3] or "").strip() == str(n):
+                        ex_done(r[0])
+                send(cfg, chat_id, "منعته.")
+            else:
+                send(cfg, chat_id, "قولي رقمه، أو قولي \"امنع\" وأنا أمنع آخر واحد.")
+            return
+        if "مين مسموح" in low or "القايمة" in low:
+            a = allow_list()
+            send(cfg, chat_id, ("المسموح لهم: " + "، ".join(str(x) for x in a)) if a else "مفيش حد مخصوص، البوت مفتوح للكل.")
+            return
 
     if text and not photo:
         try:
