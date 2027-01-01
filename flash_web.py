@@ -376,6 +376,8 @@ CAPS_HINT = (
     "متقولش أبداً إنك مش قادر تستقبل رسايل من حد تاني أو إنك مش قادر تربط بينهم، ده بيحصل فعلاً. "
     "ولو حد سأل عن نتيجة لعبة، النتيجة اللي انت أعلنتها هي الصح. "
     "وفي الجروبات خلي ردودك قصيرة جداً: سطر أو اتنين، ومن غير قوايم حلول ولا اقتراحات كتير. "
+    "ولو حد في الجروب عايز يلعب إكس أو هو وصاحبه، اللعبة هتبدأ لوحدها لما يقول اكس او وهو هيشغّل الاتنين. "
+    "ولو عايزين حجرة ورقة مقص هيقولوا: حجرة ورقة مقص، وكل واحد يبعت اختياره في الخاص. "
     "اكتب من غير ماركداون خالص: ممنوع ** و | و #، وممنوع جداول تماماً. "
     "لو بتقارن حاجات أو بتدي درجات، اكتب سطر قصير لكل حاجة مش جدول. "
     "سيب سطر فاضي بين كل جزء، وخلي الرد قصير على قد ما تقدر، ومتكررش نفس الجملة اللي قلتها قبل كده. "
@@ -1705,6 +1707,15 @@ WORDS = ["مدرسة", "كمبيوتر", "تليفون", "قهوة", "كتاب",
 
 XO_LINES = ((0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6))
 
+def _norm_cmd(t):
+    """بنوحّد الحروف والحركات عشان نفهم أي طريقة كتابة."""
+    t = (t or "").lower()
+    t = re.sub(r"[\u064B-\u0652\u0670\u0640]", "", t)
+    t = (t.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه")
+          .replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي"))
+    return " ".join(t.split())
+
+
 GAME_STARTS = {
     "guess": ("تخمين رقم", "خمن رقم", "خمن الرقم", "خمنلي رقم", "رقم سري", "خمن", "تخمين",
               "guess", "لعيبة رقم"),
@@ -1725,6 +1736,11 @@ GAME_MENU_WORDS = ("العب معايا", "العاب", "ألعاب", "الال�
                    "قايمة الالعاب", "قائمة الألعاب", "play", "game")
 GAME_END_WORDS = ("خلص", "بطل", "بطّل", "بطلنا", "كفاية", "كفايه", "سيبه", "سيبها",
                   "قفل اللعبة", "قفل اللعبه", "انهي اللعبة", "أنهي اللعبة", "اسحب", "بلاش")
+
+
+GAME_STARTS_N = {k: tuple(_norm_cmd(w) for w in v) for k, v in GAME_STARTS.items()}
+GAME_MENU_N = tuple(_norm_cmd(w) for w in GAME_MENU_WORDS)
+GAME_END_N = tuple(_norm_cmd(w) for w in GAME_END_WORDS)
 
 
 def _norm_ans(s):
@@ -1852,7 +1868,7 @@ def game_new(chat_id, row_id, kind):
     return None
 
 
-def game_move(chat_id, row_id, st, t):
+def game_move(chat_id, row_id, st, t, uid=0, name=""):
     kind = st.get("kind")
     low = t.lower()
 
@@ -1963,6 +1979,45 @@ def game_move(chat_id, row_id, st, t):
             return "الكلمة كانت: %s\n\nجرب دي:\n%s" % (w, _scramble(nw))
         game_save(chat_id, row_id, st)
         return "لأ، جرب تاني. أول حرف: " + w[0]
+
+    if kind == "grp_xo":
+        board0 = st.get("board") or [""] * 9
+        if any(w in _norm_cmd(t) for w in ("دور مين", "مين دوره", "مين دوري", "تاني مين")):
+            players0 = st.get("players") or {}
+            nxt0 = [p["name"] for p in players0.values() if p["mark"] == st.get("turn", "X")]
+            return _xo_show(board0) + "\n\nدور " + (nxt0[0] if nxt0 else "اللاعب التاني")
+        n = _digits(t)
+        if n is None:
+            return None
+        board = st.get("board") or [""] * 9
+        players = st.get("players") or {}
+        key = str(uid)
+        if key not in players:
+            if len(players) >= 2:
+                return "الماتش بين اتنين بس."
+            players[key] = {"mark": "X" if not players else "O", "name": name or "لاعب"}
+            st["players"] = players
+        mark = players[key]["mark"]
+        if st.get("turn", "X") != mark:
+            return "مش دورك، مستني التاني."
+        if not 1 <= n <= 9:
+            return "اختار رقم من 1 لـ 9."
+        if board[n - 1]:
+            return "الخانة دي معمولة، اختار غيرها."
+        board[n - 1] = mark
+        st["board"] = board
+        win = _xo_winner(board)
+        if win:
+            game_stop(chat_id, row_id)
+            return _xo_show(board) + "\n\n%s كسب! 🎉" % players[key]["name"]
+        if "" not in board:
+            game_stop(chat_id, row_id)
+            return _xo_show(board) + "\n\nتعادل."
+        st["turn"] = "O" if mark == "X" else "X"
+        game_save(chat_id, row_id, st)
+        nxt = [p["name"] for p in players.values() if p["mark"] == st["turn"]]
+        who = nxt[0] if nxt else "اللاعب التاني"
+        return _xo_show(board) + "\n\nدور " + who
 
     if kind == "xo":
         board = st.get("board") or [""] * 9
@@ -2101,31 +2156,39 @@ def grps_submit(uid, name, choice):
     return None
 
 
-def game_handle(chat_id, text, is_group=False):
+def game_handle(chat_id, text, is_group=False, uid=0, name=""):
     t = " ".join((text or "").split())
     if not t or len(t) > 200:
         return None
     if t.lower().startswith("http"):
         return None
-    low = t.lower()
+    low = _norm_cmd(t)
     row_id, st = game_get(chat_id)
     kind = (st or {}).get("kind")
 
-    if kind == "grps_rps" and any(w in low for w in ("خلص", "النتيجة", "النتيجه", "كفاية", "كفايه", "النتيجه النهائية")):
+    if kind == "grps_rps" and any(w in low for w in ("خلص", "النتيجه", "كفايه", "النتيجه النهاييه", "النتيجه النهائيه")):
         game_stop(chat_id, row_id)
         return grps_final(st)
 
-    if kind and any(w in low for w in GAME_END_WORDS):
+    if kind and any(w in low for w in GAME_END_N):
         game_stop(chat_id, row_id)
         return "قفلنا اللعبة. لو عايز تلعب تاني اكتب \"العب معايا\"."
 
-    closing = (("اقفل" in low or "قفل" in low or "بطّل" in low)
-               and ("لعبة" in low or "لعبه" in low or "ألعاب" in low or "العاب" in low or "الالعاب" in low))
+    closing = (("اقفل" in low or "قفل" in low or "بطل" in low)
+               and ("لعبه" in low or "العاب" in low or "الالعاب" in low or "لعب" in low))
     if closing:
         game_stop(chat_id, row_id)
         return "قفلت الألعاب. لو عايز تلعب تاني اكتب: العب معايا."
 
-    for k, words in GAME_STARTS.items():
+    xo_words = any(k in low for k in ("اكس او", "اكسو", "xo", "تيك تاك تو", "اكس"))
+    xo_two = any(k in low for k in ("ضد", "بيني", "اتنين", "لعبين", "لاعبين", "صحبي", "صاحبي",
+                                    "صديقي", "صحابي", "بعض", "هو وصاحبه", "انا وصحبي"))
+    if is_group and xo_words and xo_two and "معايا" not in low:
+        game_save(chat_id, row_id, {"kind": "grp_xo", "players": {}, "board": [""] * 9, "turn": "X"})
+        return ("إكس أو بين اتنين 🤝\nاللي بدأ هو ❌ والتاني ⭕.\n"
+                "اكتبوا رقم الخانة بالتبادل (1 لـ 9).")
+
+    for k, words in GAME_STARTS_N.items():
         if any(w in low for w in words):
             if k == "rps" and is_group:
                 mr = re.search(r"(\d+)\s*(?:جول|دور)", low)
@@ -2138,12 +2201,12 @@ def game_handle(chat_id, text, is_group=False):
                         "ولو عايزين تخلصوا في أي وقت اكتبوا في الجروب: النتيجة.")
             return game_new(chat_id, row_id, k)
 
-    if any(w in low for w in GAME_MENU_WORDS):
+    if any(w in low for w in GAME_MENU_N):
         return GAME_MENU
 
     if kind and st:
         try:
-            return game_move(chat_id, row_id, st, t)
+            return game_move(chat_id, row_id, st, t, uid, name)
         except Exception as e:
             print("[game] %s" % e)
             return None
@@ -2212,7 +2275,7 @@ def handle(cfg, message):
     if is_group and not photo and not group_addressed(message, text):
         if text:
             try:
-                g0 = game_handle(chat_id, text, is_group=True)
+                g0 = game_handle(chat_id, text, is_group=True, uid=uid, name=uname)
             except Exception as e:
                 print("[game] %s" % e)
                 g0 = None
@@ -2358,7 +2421,7 @@ def handle(cfg, message):
 
     if text and not photo:
         try:
-            g = game_handle(chat_id, text, is_group=is_group)
+            g = game_handle(chat_id, text, is_group=is_group, uid=uid, name=uname)
         except Exception as e:
             print("[game] %s" % e)
             g = None
