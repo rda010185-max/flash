@@ -1987,6 +1987,67 @@ def game_move(chat_id, row_id, st, t):
     return None
 
 
+def grps_final(st):
+    """النتيجة النهائية لما حد يقول خلاص."""
+    items = list((st.get("players") or {}).items())
+    if len(items) < 2:
+        return "لسه محدش لعب."
+    (k1, p1), (k2, p2) = items[0], items[1]
+    sc = st.get("score") or {}
+    s1, s2 = int(sc.get(k1, 0)), int(sc.get(k2, 0))
+    out = ["النتيجة النهائية:", "%s: %d" % (p1["name"], s1), "%s: %d" % (p2["name"], s2)]
+    if s1 > s2:
+        out.append("%s كسب الماتش 🏆" % p1["name"])
+    elif s2 > s1:
+        out.append("%s كسب الماتش 🏆" % p2["name"])
+    else:
+        out.append("تعادل 🤝")
+    return "\n".join(out)
+
+
+def grps_round(st):
+    """بنحسب الجولة ونرجّع النص وهل الماتش خلص."""
+    items = list((st.get("players") or {}).items())
+    if len(items) < 2:
+        return "مستني اللاعب التاني.", True
+    (k1, p1), (k2, p2) = items[0], items[1]
+    beat = {("حجرة", "مقص"), ("ورقة", "حجرة"), ("مقص", "ورقة")}
+    if p1["choice"] == p2["choice"]:
+        winner = None
+    elif (p1["choice"], p2["choice"]) in beat:
+        winner = k1
+    else:
+        winner = k2
+    score = st.get("score") or {}
+    if winner:
+        score[winner] = int(score.get(winner, 0)) + 1
+    st["score"] = score
+    rnd = int(st.get("round", 1))
+    total = int(st.get("rounds", 0) or 0)
+    lines = ["%s: %s" % (p1["name"], p1["choice"]),
+             "%s: %s" % (p2["name"], p2["choice"])]
+    if winner is None:
+        lines.append("تعادل 🤝")
+    else:
+        lines.append((st["players"][winner]["name"] or "لاعب") + " كسب الجولة 🎉")
+    s1, s2 = int(score.get(k1, 0)), int(score.get(k2, 0))
+    lines.append("النتيجة: %s %d — %d %s" % (p1["name"], s1, s2, p2["name"]))
+    if total and rnd >= total:
+        if s1 > s2:
+            lines.append("الفايز في الماتش: %s 🏆" % p1["name"])
+        elif s2 > s1:
+            lines.append("الفايز في الماتش: %s 🏆" % p2["name"])
+        else:
+            lines.append("الماتش تعادل.")
+        return "\n".join(lines), True
+    st["round"] = rnd + 1
+    for k in st["players"]:
+        st["players"][k]["choice"] = ""
+    lines.append("")
+    lines.append("الجولة الجاية — ابعتوا اختياراتكم في الخاص. ولو خلاص، اكتبوا في الجروب: النتيجة.")
+    return "\n".join(lines), False
+
+
 def grps_submit(uid, name, choice):
     """بنستقبل اختيار اللاعب في الخاص ونحفظه في لعبة الجروب."""
     try:
@@ -2013,26 +2074,22 @@ def grps_submit(uid, name, choice):
         gid = r[1]
         try:
             ex_done(r[0])
-            ex_add(gid, "game", json.dumps(st, ensure_ascii=False), 0)
         except Exception as e:
             print("[grps] %s" % e)
         if len(players) >= 2 and all((v.get("choice") or "") for v in players.values()):
-            return ("done", gid, players)
+            text, done = grps_round(st)
+            if not done:
+                try:
+                    ex_add(gid, "game", json.dumps(st, ensure_ascii=False), 0)
+                except Exception as e:
+                    print("[grps] %s" % e)
+            return ("done", gid, text)
+        try:
+            ex_add(gid, "game", json.dumps(st, ensure_ascii=False), 0)
+        except Exception as e:
+            print("[grps] %s" % e)
         return ("wait", None, None)
     return None
-
-
-def grps_result(players):
-    items = list(players.values())
-    a, b = items[0], items[1]
-    beat = {("حجرة", "مقص"), ("ورقة", "حجرة"), ("مقص", "ورقة")}
-    if a["choice"] == b["choice"]:
-        res = "تعادل 🤝"
-    elif (a["choice"], b["choice"]) in beat:
-        res = a["name"] + " كسب 🎉"
-    else:
-        res = b["name"] + " كسب 🎉"
-    return "%s: %s\n%s: %s\n\n%s" % (a["name"], a["choice"], b["name"], b["choice"], res)
 
 
 def game_handle(chat_id, text, is_group=False):
@@ -2045,6 +2102,10 @@ def game_handle(chat_id, text, is_group=False):
     row_id, st = game_get(chat_id)
     kind = (st or {}).get("kind")
 
+    if kind == "grps_rps" and any(w in low for w in ("خلص", "النتيجة", "النتيجه", "كفاية", "كفايه", "النتيجه النهائية")):
+        game_stop(chat_id, row_id)
+        return grps_final(st)
+
     if kind and any(w in low for w in GAME_END_WORDS):
         game_stop(chat_id, row_id)
         return "قفلنا اللعبة. لو عايز تلعب تاني اكتب \"العب معايا\"."
@@ -2052,9 +2113,14 @@ def game_handle(chat_id, text, is_group=False):
     for k, words in GAME_STARTS.items():
         if any(w in low for w in words):
             if k == "rps" and is_group:
-                game_save(chat_id, row_id, {"kind": "grps_rps", "players": {}})
-                return ("لعبة سرية 🤫\nكل واحد يبعتلي اختياره في الخاص (حجرة / ورقة / مقص)، "
-                        "وأول ما يوصل الاتنين هعلن النتيجة هنا.")
+                mr = re.search(r"(\d+)\s*(?:جول|دور)", low)
+                rounds = int(mr.group(1)) if mr else 0
+                game_save(chat_id, row_id, {"kind": "grps_rps", "players": {}, "round": 1,
+                                            "rounds": rounds, "score": {}})
+                head = ("لعبة سرية 🤫 ماتش %d جولات.\n" % rounds) if rounds else "لعبة سرية 🤫\n"
+                return (head + "كل واحد يبعتلي اختياره في الخاص (حجرة / ورقة / مقص)، "
+                        "وأول ما يوصل الاتنين هعلن نتيجة الجولة هنا.\n"
+                        "ولو عايزين تخلصوا في أي وقت اكتبوا في الجروب: النتيجة.")
             return game_new(chat_id, row_id, k)
 
     if any(w in low for w in GAME_MENU_WORDS):
@@ -2269,8 +2335,8 @@ def handle(cfg, message):
                     send(cfg, chat_id, "وصلني اختيارك 🤫 مستني التاني.")
                     db_add(chat_id, "user", text)
                     return
-                gid, players = got[1], got[2]
-                send(cfg, gid, grps_result(players))
+                gid, text_res = got[1], got[2]
+                send(cfg, gid, text_res)
                 send(cfg, chat_id, "وصلني اختيارك، والنتيجة نزلت في الجروب.")
                 db_add(chat_id, "user", text)
                 return
