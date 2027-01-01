@@ -2088,6 +2088,18 @@ def allow_list():
     return out
 
 
+def group_addressed(message, text):
+    """هل الكلام موجه للبوت في الجروب؟"""
+    for e in (message.get("entities") or []):
+        if e.get("type") in ("mention", "text_mention", "bot_command"):
+            return True
+    rt = message.get("reply_to_message") or {}
+    if (rt.get("from") or {}).get("is_bot"):
+        return True
+    low = (text or "").lower()
+    return ("فلاش" in low) or ("flash" in low) or ("يا بوت" in low)
+
+
 def handle(cfg, message):
     chat_id = message["chat"]["id"]
     chat_type = (message.get("chat") or {}).get("type") or "private"
@@ -2109,6 +2121,22 @@ def handle(cfg, message):
     voice_msg = message.get("voice") or message.get("audio") or message.get("video_note") or None
     caption = (message.get("caption") or "").strip()
     doc = message.get("document") or None
+    if is_group and text:
+        text = re.sub(r"@\w+", " ", text).strip()
+
+    if is_group and not photo and not group_addressed(message, text):
+        if text:
+            try:
+                g0 = game_handle(chat_id, text, is_group=True)
+            except Exception as e:
+                print("[game] %s" % e)
+                g0 = None
+            if g0:
+                send(cfg, chat_id, g0)
+                db_add(chat_id, "user", text)
+                db_add(chat_id, "assistant", g0)
+        return
+
     if doc and not text:
         tg(cfg, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
         size = int(doc.get("file_size") or 0)
