@@ -2131,13 +2131,18 @@ def handle(cfg, message):
             return
         if "امنع" in low or "شيله" in low:
             n = _digits(low)
+            if not n:
+                pend = ex_rows(kind="pending", limit=50)
+                if pend:
+                    n = int(pend[-1][3])
+                    ex_done(pend[-1][0])
             if n:
                 for r in ex_rows(kind="allow", limit=300):
                     if str(r[3] or "").strip() == str(n):
                         ex_done(r[0])
-                send(cfg, chat_id, "منعته.")
+                send(cfg, chat_id, "منعته، مش هيقدر يستخدمه تاني.")
             else:
-                send(cfg, chat_id, "قولي رقمه، أو قولي \"امنع\" وأنا أمنع آخر واحد.")
+                send(cfg, chat_id, "قولي رقمه اللي في القايمة وأنا أمنعه.")
             return
         if "مين مسموح" in low or "القايمة" in low:
             a = allow_list()
