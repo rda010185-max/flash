@@ -1983,7 +1983,55 @@ def game_move(chat_id, row_id, st, t):
     return None
 
 
-def game_handle(chat_id, text):
+def grps_submit(uid, name, choice):
+    """بنستقبل اختيار اللاعب في الخاص ونحفظه في لعبة الجروب."""
+    try:
+        rows = ex_rows(kind="game", limit=100)
+    except Exception as e:
+        print("[grps] %s" % e)
+        return None
+    for r in reversed(rows):
+        try:
+            st = json.loads(r[3])
+        except Exception:
+            continue
+        if st.get("kind") != "grps_rps":
+            continue
+        players = st.get("players") or {}
+        key = str(uid)
+        if key in players:
+            players[key] = {"name": name, "choice": choice}
+        elif len(players) < 2:
+            players[key] = {"name": name, "choice": choice}
+        else:
+            continue
+        st["players"] = players
+        gid = r[1]
+        try:
+            ex_done(r[0])
+            ex_add(gid, "game", json.dumps(st, ensure_ascii=False), 0)
+        except Exception as e:
+            print("[grps] %s" % e)
+        if len(players) >= 2 and all((v.get("choice") or "") for v in players.values()):
+            return ("done", gid, players)
+        return ("wait", None, None)
+    return None
+
+
+def grps_result(players):
+    items = list(players.values())
+    a, b = items[0], items[1]
+    beat = {("حجرة", "مقص"), ("ورقة", "حجرة"), ("مقص", "ورقة")}
+    if a["choice"] == b["choice"]:
+        res = "تعادل 🤝"
+    elif (a["choice"], b["choice"]) in beat:
+        res = a["name"] + " كسب 🎉"
+    else:
+        res = b["name"] + " كسب 🎉"
+    return "%s: %s\n%s: %s\n\n%s" % (a["name"], a["choice"], b["name"], b["choice"], res)
+
+
+def game_handle(chat_id, text, is_group=False):
     t = " ".join((text or "").split())
     if not t or len(t) > 200:
         return None
@@ -1999,6 +2047,10 @@ def game_handle(chat_id, text):
 
     for k, words in GAME_STARTS.items():
         if any(w in low for w in words):
+            if k == "rps" and is_group:
+                game_save(chat_id, row_id, {"kind": "grps_rps", "players": {}})
+                return ("لعبة سرية 🤫\nكل واحد يبعتلي اختياره في الخاص (حجرة / ورقة / مقص)، "
+                        "وأول ما يوصل الاتنين هعلن النتيجة هنا.")
             return game_new(chat_id, row_id, k)
 
     if any(w in low for w in GAME_MENU_WORDS):
@@ -2038,7 +2090,12 @@ def allow_list():
 
 def handle(cfg, message):
     chat_id = message["chat"]["id"]
-    if chat_id != OWNER_ID:
+    chat_type = (message.get("chat") or {}).get("type") or "private"
+    is_group = chat_type in ("group", "supergroup")
+    frm = message.get("from") or {}
+    uid = frm.get("id") or 0
+    uname = (frm.get("first_name") or frm.get("username") or "لاعب").strip()
+    if chat_id != OWNER_ID and not is_group:
         if flag_get("locked") and chat_id not in allow_list():
             send(cfg, chat_id, "البوت مش متاح دلوقتي.")
             try:
@@ -2159,9 +2216,36 @@ def handle(cfg, message):
             send(cfg, chat_id, ("المسموح لهم: " + "، ".join(str(x) for x in a)) if a else "مفيش حد مخصوص، البوت مفتوح للكل.")
             return
 
+    if text and not photo and not is_group:
+        low0 = " ".join(text.split()).lower()
+        choice0 = None
+        if any(w in low0 for w in ("حجرة", "حجر", "ورقة", "ورقه", "مقص")):
+            if any(w in low0 for w in ("حجرة", "حجر", "rock")):
+                choice0 = "حجرة"
+            elif any(w in low0 for w in ("ورقة", "ورقه", "paper")):
+                choice0 = "ورقة"
+            elif any(w in low0 for w in ("مقص", "scissors")):
+                choice0 = "مقص"
+        if choice0:
+            try:
+                got = grps_submit(uid, uname, choice0)
+            except Exception as e:
+                print("[grps] %s" % e)
+                got = None
+            if got:
+                if got[0] == "wait":
+                    send(cfg, chat_id, "وصلني اختيارك 🤫 مستني التاني.")
+                    db_add(chat_id, "user", text)
+                    return
+                gid, players = got[1], got[2]
+                send(cfg, gid, grps_result(players))
+                send(cfg, chat_id, "وصلني اختيارك، والنتيجة نزلت في الجروب.")
+                db_add(chat_id, "user", text)
+                return
+
     if text and not photo:
         try:
-            g = game_handle(chat_id, text)
+            g = game_handle(chat_id, text, is_group=is_group)
         except Exception as e:
             print("[game] %s" % e)
             g = None
