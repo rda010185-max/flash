@@ -1763,9 +1763,19 @@ def game_stop(chat_id, row_id):
         print("[game] %s" % e)
 
 
+XO_EMPTY = ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣")
+
+
 def _xo_show(board):
-    cells = [c if c else str(i + 1) for i, c in enumerate(board)]
-    return "\n".join("%s   %s   %s" % tuple(cells[i:i + 3]) for i in (0, 3, 6))
+    cells = []
+    for i, c in enumerate(board):
+        if c == "X":
+            cells.append("❌")
+        elif c == "O":
+            cells.append("⭕")
+        else:
+            cells.append(XO_EMPTY[i])
+    return "\n".join("  ".join(cells[i:i + 3]) for i in (0, 3, 6))
 
 
 def _xo_winner(board):
