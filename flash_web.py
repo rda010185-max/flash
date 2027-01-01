@@ -731,28 +731,52 @@ VISION_REFUSALS = ("نموذج نصي", "نموذج نصّي", "لا أستطي�
 
 
 def ask_vision(cfg, messages):
-    """سؤال موديل بيشوف الصور فعلاً، ولو واحد رد إنه مش شايف بنجرب اللي بعده."""
+    """سؤال موديل بيشوف الصور فعلاً، مع إعادة محاولة وبدائل."""
     models = [m.strip() for m in (cfg.get("VISION_MODELS") or "").split(",") if m.strip()]
     for model in models:
-        try:
-            data = http_json(cfg["API_BASE"].rstrip("/") + "/chat/completions",
-                             {"model": model, "messages": messages, "temperature": 0.6, "max_tokens": 900},
-                             {"Authorization": "Bearer %s" % cfg["API_KEY"]})
-            txt = (data["choices"][0]["message"]["content"] or "").strip()
-        except urllib.error.HTTPError as e:
-            print("[vision] %s -> %s" % (model, e.code))
-            continue
-        except Exception as e:
-            print("[vision] %s -> %s" % (model, e))
-            continue
-        if not txt:
-            continue
-        low = txt.lower()
-        if any(b in low for b in VISION_REFUSALS):
-            print("[vision] %s refused" % model)
-            continue
-        return txt
-    return "معلش، مش عارف أشوف الصورة دلوقتي. جرب تبعتها تاني بعد شوية."
+        for attempt in (1, 2):
+            try:
+                data = http_json(cfg["API_BASE"].rstrip("/") + "/chat/completions",
+                                 {"model": model, "messages": messages,
+                                  "temperature": 0.6, "max_tokens": 1400},
+                                 {"Authorization": "Bearer %s" % cfg["API_KEY"]}, timeout=120)
+                txt = (data["choices"][0]["message"].get("content") or "").strip()
+            except urllib.error.HTTPError as e:
+                print("[vision] %s -> %s" % (model, e.code))
+                if e.code in (429, 500, 502, 503) and attempt == 1:
+                    time.sleep(2)
+                    continue
+                break
+            except Exception as e:
+                print("[vision] %s -> %s" % (model, e))
+                if attempt == 1:
+                    time.sleep(1)
+                    continue
+                break
+            if not txt:
+                print("[vision] %s empty (try %d)" % (model, attempt))
+                if attempt == 1:
+                    continue
+                break
+            low = txt.lower()
+            if any(b in low for b in VISION_REFUSALS):
+                print("[vision] %s refused" % model)
+                break
+            return txt
+    try:
+        gk = (cfg.get("GROQ_API_KEY") or "").strip()
+        if gk:
+            base = (cfg.get("GROQ_BASE") or "https://api.groq.com/openai/v1").rstrip("/")
+            data = http_json(base + "/chat/completions",
+                             {"model": "meta-llama/llama-4-scout-17b-16e-instruct",
+                              "messages": messages, "max_tokens": 1200},
+                             {"Authorization": "Bearer %s" % gk}, timeout=90)
+            txt = (data["choices"][0]["message"].get("content") or "").strip()
+            if txt:
+                return txt
+    except Exception as e:
+        print("[vision-groq] %s" % e)
+    return "معلش، الصورة مش راضية تفتح عندي دلوقتي. جرب تبعتها تاني بعد شوية."
 
 
 # ---------- المعالجه ----------
@@ -1886,6 +1910,87 @@ def _scramble(w):
     return " ".join(letters)
 
 
+LUDO_SAFE = {0, 8, 13, 21, 26, 34, 39, 47}
+LUDO_START = {"X": 0, "O": 26}
+LUDO_MARK = {"X": "❌", "O": "⭕"}
+
+
+def _ludo_abs(mark, pos):
+    return (LUDO_START[mark] + pos) % 52
+
+
+def _ludo_show(st):
+    lines = []
+    for k, p in (st.get("players") or {}).items():
+        cells = []
+        for i, t in enumerate(p["tokens"], 1):
+            if t == -1:
+                cells.append("قطعة %d: البيت" % i)
+            elif t >= 52:
+                cells.append("قطعة %d: خلصت ✅" % i)
+            else:
+                cells.append("قطعة %d: خانة %d" % (i, t))
+        lines.append("%s %s" % (LUDO_MARK.get(p["mark"], ""), p["name"]))
+        lines.append(" | ".join(cells))
+    return "\n".join(lines)
+
+
+def _ludo_player(st, mark):
+    for k, p in (st.get("players") or {}).items():
+        if p.get("mark") == mark:
+            return p
+    return None
+
+
+def _ludo_moves(st, mark):
+    p = _ludo_player(st, mark) or {}
+    d = int(st.get("dice") or 0)
+    out = []
+    for i, t in enumerate(p.get("tokens") or []):
+        if t >= 52:
+            continue
+        if t == -1:
+            if d == 6:
+                out.append(i)
+        elif t + d <= 52:
+            out.append(i)
+    return out
+
+
+def _ludo_apply(st, mark, i):
+    p = _ludo_player(st, mark)
+    d = int(st.get("dice") or 0)
+    t = p["tokens"][i]
+    new = 0 if t == -1 else t + d
+    p["tokens"][i] = new
+    captured = False
+    if 0 <= new < 52:
+        cell = _ludo_abs(mark, new)
+        if cell not in LUDO_SAFE:
+            for q in (st.get("players") or {}).values():
+                if q.get("mark") == mark:
+                    continue
+                for j, t2 in enumerate(q["tokens"]):
+                    if 0 <= t2 < 52 and _ludo_abs(q["mark"], t2) == cell:
+                        q["tokens"][j] = -1
+                        captured = True
+    return new, captured
+
+
+def _ludo_next(st):
+    order = [p["mark"] for p in (st.get("players") or {}).values()]
+    cur = st.get("turn")
+    if cur in order:
+        st["turn"] = order[(order.index(cur) + 1) % len(order)]
+    else:
+        st["turn"] = order[0] if order else "X"
+
+
+def _ludo_won(st, mark):
+    p = _ludo_player(st, mark)
+    return bool(p) and all(t >= 52 for t in p["tokens"])
+
+
 def game_new(chat_id, row_id, kind):
     if kind == "guess":
         st = {"kind": "guess", "secret": random.randint(1, 100), "tries": 0}
@@ -1911,6 +2016,13 @@ def game_new(chat_id, row_id, kind):
         board = [""] * 9
         game_save(chat_id, row_id, {"kind": "xo", "board": board})
         return "إكس أو، انت X وأنا O. اختار رقم من 1 لـ 9:\n\n" + _xo_show(board)
+    if kind == "ludo":
+        st = {"kind": "ludo", "players": {}, "turn": "X", "dice": 0}
+        game_save(chat_id, row_id, st)
+        return ("لودو 🎲 كل واحد عنده 4 قطع، ومحتاج 6 عشان تخرج القطعة.\n"
+                "اللي بدأ هو ❌ والتاني ⭕.\n"
+                "اكتب \"ارمي\" عشان ترمي الزهر، وبعدها \"حرك 2\" عشان تحرك القطعة رقم 2.\n"
+                "فيه خانات أمان اللي واقف عليها مش بيرجع.")
     if kind == "tf":
         order = random.sample(range(len(TRUTHS)), min(5, len(TRUTHS)))
         st = {"kind": "tf", "order": order, "i": 0, "score": 0}
@@ -2030,6 +2142,88 @@ def game_move(chat_id, row_id, st, t, uid=0, name=""):
             return "الكلمة كانت: %s\n\nجرب دي:\n%s" % (w, _scramble(nw))
         game_save(chat_id, row_id, st)
         return "لأ، جرب تاني. أول حرف: " + w[0]
+
+    if kind == "ludo":
+        low_t = _norm_cmd(t)
+        players = st.get("players") or {}
+        key = str(uid)
+        if key not in players:
+            if len(players) >= 2:
+                return "الماتش بين اتنين بس."
+            players[key] = {"name": name or "لاعب", "mark": "X" if not players else "O",
+                            "tokens": [-1, -1, -1, -1]}
+            st["players"] = players
+            if len(players) == 1:
+                st["turn"] = players[key]["mark"]
+            game_save(chat_id, row_id, st)
+        mark = players[key]["mark"]
+        if st.get("turn") != mark:
+            cur = [p["name"] for p in players.values() if p["mark"] == st.get("turn")]
+            return "مش دورك، دور " + (cur[0] if cur else "التاني") + "."
+        if any(w in low_t for w in ("ارمي", "زهر", "الزهر", "رمي", "roll", "ارمى")):
+            if st.get("dice"):
+                return "انت لسه مرميتش حركتك. قولي \"حرك\" ورقم القطعة."
+            dice = random.randint(1, 6)
+            st["dice"] = dice
+            moves = _ludo_moves(st, mark)
+            if not moves:
+                st["dice"] = 0
+                _ludo_next(st)
+                game_save(chat_id, row_id, st)
+                nxt = [p["name"] for p in players.values() if p["mark"] == st["turn"]]
+                return "الزهر طلع %d ومفيش حركة ممكنة.\nدور %s" % (dice, nxt[0] if nxt else "التاني")
+            if len(moves) == 1:
+                new, cap = _ludo_apply(st, mark, moves[0])
+                extra = dice == 6 or cap
+                st["dice"] = 0
+                if not extra:
+                    _ludo_next(st)
+                game_save(chat_id, row_id, st)
+                msg = "الزهر %d → حركت قطعة %d." % (dice, moves[0] + 1)
+                if cap:
+                    msg += "\nوأكلت قطعة الخصم ورجّعتها البيت 🔥"
+                if _ludo_won(st, mark):
+                    game_stop(chat_id, row_id)
+                    return msg + "\n\n" + players[key]["name"] + " كسب اللعبة 🏆"
+                if extra:
+                    return msg + "\nعندك دور تاني، ارمي تاني."
+                nxt = [p["name"] for p in players.values() if p["mark"] == st["turn"]]
+                return msg + "\n\n" + _ludo_show(st) + "\n\nدور " + (nxt[0] if nxt else "التاني")
+            game_save(chat_id, row_id, st)
+            return ("الزهر %d. تحرك أنهي قطعة؟ اكتب \"حرك\" ورقمها: %s"
+                    % (dice, "، ".join(str(m + 1) for m in moves)))
+        if "حرك" in low_t or low_t.isdigit() or _digits(low_t) is not None:
+            if not st.get("dice"):
+                return "ارمي الزهر الأول: اكتب \"ارمي\"."
+            n = _digits(low_t)
+            if n is None:
+                return "قولي رقم القطعة: حرك 2"
+            i = n - 1
+            if not 0 <= i <= 3:
+                return "القطع من 1 لـ 4."
+            moves = _ludo_moves(st, mark)
+            if i not in moves:
+                return "القطعة دي مش بتحرك دلوقتي. المتاح: " + "، ".join(str(m + 1) for m in moves)
+            dice = int(st["dice"])
+            new, cap = _ludo_apply(st, mark, i)
+            extra = dice == 6 or cap
+            st["dice"] = 0
+            if not extra:
+                _ludo_next(st)
+            game_save(chat_id, row_id, st)
+            msg = "الزهر %d → القطعة %d بقت في خانة %d." % (dice, i + 1, new)
+            if cap:
+                msg += "\nوأكلت قطعة الخصم ورجّعتها البيت 🔥"
+            if _ludo_won(st, mark):
+                game_stop(chat_id, row_id)
+                return msg + "\n\n" + players[key]["name"] + " كسب اللعبة 🏆"
+            if extra:
+                return msg + "\nعندك دور تاني، ارمي تاني."
+            nxt = [p["name"] for p in players.values() if p["mark"] == st["turn"]]
+            return msg + "\n\n" + _ludo_show(st) + "\n\nدور " + (nxt[0] if nxt else "التاني")
+        if any(w in low_t for w in ("الحاله", "فين", "الوضع", "الشبكه")):
+            return _ludo_show(st)
+        return None
 
     if kind == "grp_xo":
         board0 = st.get("board") or [""] * 9
